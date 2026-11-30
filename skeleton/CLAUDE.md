@@ -92,13 +92,14 @@ What backs a `ConfigurationService`: GCA's store, moved here so adapters stop ca
 
 ### Data feed (`src/feed/`, exported as `feed`)
 
-Publishes asset data (an `assetHeader` first) to the router's `POST /data/assets/ingest`. A plugin implements `DataProvider` (`source`, `dataTypes`, `items()` a page at a time); the adapter builds a `FeedPublisher` (or `feedPublisherFromEnv`, on `DATA_FEED_ENABLED` and `DATA_FEED_INTERVAL_SECONDS`), calls `use(providers)` once its configuration is active and `stop()` on close.
+Publishes any data stream to the router's `POST /data/assets/ingest` (an `assetHeader` first). A plugin implements `DataProvider` (`source`, `dataTypes`, `items({ since })` a page at a time); the skeleton never looks inside an item's data. The adapter builds `new PgFeedStore(pool, schema)` in the schema the skeleton's migrations ran in, passes it to `feedPublisherFromEnv(env, client, logger, store)` (on `DATA_FEED_ENABLED`, `DATA_FEED_INTERVAL_SECONDS`, daily by default), calls `use(providers)` once its configuration is active and `stop()` on close.
 
-- **Only changes are sent.** Each item's marker (`FeedMarkers`, keyed by the router's upsert key: source, identifier type and value, data type) holds the hash of its data (canonical JSON, so key order does not count) and the timestamp it was sent with. An unchanged item is skipped; a changed one is stamped `max(now, marker + 1)`, because the router applies only a strictly newer timestamp. The marker is set only when the router accepts the item.
-- **Markers are in memory in v1** (`InMemoryFeedMarkers`): a restart sends everything again once. A Postgres store implements the same interface later.
-- **Rounds** run on the interval, in batches of 100, with a 60 s ingest timeout and a 120 s page timeout. A round that fails ends there for that source and the next comes sooner (1 min, doubling up to the interval). A batch the router refuses with a final 4xx is counted as rejected and the round goes on. It never throws into the adapter; `status()` reports each source's last round.
-- **What a provider lists.** An item of a data type the provider did not declare is rejected without being sent. An item listed twice in a round is sent once, the first time. `use()` throws on two providers with one source.
-- **Limits.** The router has no retract, so an item a provider drops stays on the router. It also reports a write with an equal or older timestamp as accepted without storing it; the `+1` rule avoids that within a process, but not across a restart on a clock that went back. A rejected item is sent again every round until its data changes.
+- **Postgres decides, not the process.** `feed_sources` names each source, `feed_rounds` records each round (its id is the source's cursor), and `feed_items` keeps the last data the router accepted for each item. A restart fetches nothing before a source is due: an interval after its last good round started, or after a backoff (1 min, doubling, up to the interval) after failed ones. Times are the database's.
+- **One round per source.** A round is claimed in one transaction under a partial unique index, holds a 5-minute lease renewed on every page and batch, and counts as failed once the lease runs out (its process stopped), which the backoff then spaces out. A crash loop cannot burst a source.
+- **Only differences are sent.** Each page is diffed against `feed_items` by jsonb comparison in one query (key order does not count). A changed item is stamped `max(now, last + 1)`, because the router applies only a strictly newer timestamp, and is kept as soon as the router accepts its batch, so a round cut short resends only the rest.
+- **Incremental fetch, when the source can.** `items({ since })` gets the start of the last good round; a source that can list only what changed since then may, one that cannot lists everything and the diff keeps the changes.
+- **What a provider lists.** An item of an undeclared data type is rejected without being sent; an item listed twice in a round is sent once, the first time. `use()` throws on two providers with one source. A final 4xx on a batch counts as rejected and the round goes on.
+- **Limits.** The router has no retract, so an item a provider drops stays on the router. A rejected item is sent again every round until its data changes. Rounds older than 30 days are deleted, except the last good one. `InMemoryFeedStore` is for tests only.
 
 ### Workflow layer (`src/workflows/`)
 
@@ -169,6 +170,7 @@ When workflow persistence is enabled, the skeleton uses PostgreSQL with a consum
 - `20260727060730_create_network_accounts_table.sql` &mdash; `network_accounts` table: one binding per investor per (org, asset) &mdash; account_id PK, unique (organization_id, asset_id, fin_id), idempotency_key as trace field, account jsonb
 - `20261123120000_widen_account_mapping_value.sql` &mdash; `account_mappings.value` becomes `TEXT` (an encrypted per-wallet token does not fit 255), and its index becomes a hash index on `value`, because btree refuses an entry over about 2.7 KB and lookups by value are equality only
 - `20261126140000_add_adapter_config.sql`: `adapter_config_values` (sealed value by field id) and `adapter_config_applied` (one row: the applied version and its sealed values), `IF NOT EXISTS` over tables adapters created themselves
+- `20261130120000_add_data_feed.sql`: `feed_sources`, `feed_rounds` (one running per source, by a partial unique index) and `feed_items` (the last accepted data per item, as jsonb)
 
 Migrations run automatically on startup via goose.
 

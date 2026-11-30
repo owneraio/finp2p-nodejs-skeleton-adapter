@@ -1,6 +1,4 @@
-import { createHash } from 'node:crypto';
-
-/** JSON with every object's keys sorted, so the same data hashes the same whatever order it was built in. */
+/** JSON with every object's keys sorted: equal for equal data whatever order it was built in, as Postgres compares jsonb. */
 export function canonicalJson(value: unknown): string {
   return JSON.stringify(value, (_key, v: unknown) => {
     if (v === null || typeof v !== 'object' || Array.isArray(v)) return v;
@@ -9,5 +7,3 @@ export function canonicalJson(value: unknown): string {
     return sorted;
   });
 }
-
-export const contentHash = (data: unknown): string => createHash('sha256').update(canonicalJson(data)).digest('hex');
