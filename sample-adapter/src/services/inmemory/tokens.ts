@@ -5,7 +5,7 @@ import {
   Balance, BusinessError, Destination,
   LedgerAssetIdentifier, ReceiptOperation, Source, failedAssetCreation, successfulAssetCreation, successfulReceiptOperation,
   TokenService,
-  Asset, ContractAddressFormat, ExecutionContext, AssetNotFoundError, InstructionCapability, failedReceiptOperation,
+  Asset, ExecutionContext, AssetNotFoundError, InstructionCapability, failedReceiptOperation,
   Signature, SwapLeg, SwapOperation, failedSwapOperation, successfulSwapOperation,
 } from '@owneraio/finp2p-nodejs-skeleton-adapter';
 import { logger, ProofProvider } from '@owneraio/finp2p-nodejs-skeleton-adapter';
@@ -25,30 +25,43 @@ const LEDGER_BINDING_NOT_SUPPORTED = 7311;
 const TRANSFER_INSTRUCTION = 'INSTRUCTION_TRANSFER';
 
 /**
- * Every sample asset lists every instruction the sample runs. Transfers go through
- * one in-memory gate; the other instructions need no contract.
+ * Every sample asset lists every instruction the sample runs, each native. Transfers can also go
+ * through two in-memory gates; the other instructions list no contract.
  */
 const sampleCapabilities = (): InstructionCapability[] => [
   {
     instruction: TRANSFER_INSTRUCTION,
+    native: true,
     contracts: [
       { address: 'inmemory:mock:transfer-gate', addressFormat: 'caip10', restrictions: { minAmount: '1' } },
       { address: 'https://gate.sample.example/transfer', addressFormat: 'url' },
     ],
   },
-  { instruction: 'INSTRUCTION_ISSUE' },
-  { instruction: 'INSTRUCTION_REDEEM' },
-  { instruction: 'INSTRUCTION_HOLD' },
-  { instruction: 'INSTRUCTION_RELEASE' },
-  { instruction: 'INSTRUCTION_REVERT_HOLD' },
-  { instruction: 'INSTRUCTION_SWAP' },
+  { instruction: 'INSTRUCTION_ISSUE', native: true },
+  { instruction: 'INSTRUCTION_REDEEM', native: true },
+  { instruction: 'INSTRUCTION_HOLD', native: true },
+  { instruction: 'INSTRUCTION_RELEASE', native: true },
+  { instruction: 'INSTRUCTION_REVERT_HOLD', native: true },
+  { instruction: 'INSTRUCTION_SWAP', native: true },
 ];
 
-// The router sends an address back as listed, or in another spelling of the same contract, with its
-// format. A contract matches only a listed contract of that format; without a format, the listed one is used.
-const listsContract = (instruction: string, contract: string, format?: ContractAddressFormat): boolean =>
-  sampleCapabilities().some((c) => c.instruction === instruction
-    && c.contracts?.some((k) => sameContract(k, { address: contract, addressFormat: format ?? k.addressFormat })));
+/**
+ * Why the request cannot run, or undefined when it can. A named contract must be one the instruction
+ * lists; a request with no contract needs the instruction to be marked native.
+ */
+export const contractRefusal = (
+  capabilities: InstructionCapability[], instruction: string, exCtx: ExecutionContext | undefined,
+): string | undefined => {
+  if (exCtx?.contract === undefined) {
+    return capabilities.some((c) => c.instruction === instruction && c.native === true)
+      ? undefined
+      : `${instruction} needs a contract, it is not native`;
+  }
+  const { contract, contractFormat } = exCtx;
+  const listed = capabilities.some((c) => c.instruction === instruction
+    && c.contracts?.some((k) => sameContract(k, { address: contract, addressFormat: contractFormat ?? k.addressFormat })));
+  return listed ? undefined : `contract ${contract} is not listed for ${instruction}`;
+};
 
 export class TokenServiceImpl extends CommonServiceImpl implements TokenService {
 
@@ -122,9 +135,11 @@ export class TokenServiceImpl extends CommonServiceImpl implements TokenService 
 
     logger.info(`Transferring ${quantity} of ${asset.assetId} from ${source.finId} to ${destination.finId}`);
 
-    // the router sends back the address of a contract the asset lists; anything else is refused
-    if (exCtx?.contract !== undefined && !listsContract(TRANSFER_INSTRUCTION, exCtx.contract, exCtx.contractFormat)) {
-      return failedReceiptOperation(1, `contract ${exCtx.contract} is not listed for ${TRANSFER_INSTRUCTION}`);
+    // the router sends back the address of a contract the asset lists, or none for a native instruction;
+    // the address is compared after normalizing by its format, and anything else is refused
+    const refusal = contractRefusal(sampleCapabilities(), TRANSFER_INSTRUCTION, exCtx);
+    if (refusal !== undefined) {
+      return failedReceiptOperation(1, refusal);
     }
 
     this.storage.move(source.finId, destination.finId, quantity, asset.assetId);
