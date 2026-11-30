@@ -115,6 +115,7 @@ describe('assetCreateResultToAPI capabilities', () => {
   const full: InstructionCapability[] = [
     {
       instruction: 'INSTRUCTION_TRANSFER',
+      native: true,
       contracts: [
         {
           address: CAIP10,
@@ -125,8 +126,8 @@ describe('assetCreateResultToAPI capabilities', () => {
         { address: 'custody-api', addressFormat: 'opaque' },
       ],
     },
-    { instruction: 'INSTRUCTION_ISSUE' },
-    { instruction: 'INSTRUCTION_HOLD', contracts: [] },
+    { instruction: 'INSTRUCTION_ISSUE', native: true },
+    { instruction: 'INSTRUCTION_HOLD', native: true, contracts: [] },
   ];
 
   const cases: { name: string; input: InstructionCapability[] | undefined; expected: unknown; present: boolean }[] = [
@@ -134,9 +135,21 @@ describe('assetCreateResultToAPI capabilities', () => {
     { name: 'empty list stays empty', input: [], expected: [], present: true },
     { name: 'full list round-trips', input: full, expected: full, present: true },
     {
-      name: 'address and format survive without restrictions',
+      name: 'address and format survive without restrictions, native defaults to false',
       input: [{ instruction: 'INSTRUCTION_SWAP', contracts: [{ address: CAIP10, addressFormat: 'caip10' }] }],
-      expected: [{ instruction: 'INSTRUCTION_SWAP', contracts: [{ address: CAIP10, addressFormat: 'caip10' }] }],
+      expected: [{ instruction: 'INSTRUCTION_SWAP', native: false, contracts: [{ address: CAIP10, addressFormat: 'caip10' }] }],
+      present: true,
+    },
+    {
+      name: 'native only instruction carries native and no contracts',
+      input: [{ instruction: 'INSTRUCTION_HOLD', native: true }],
+      expected: [{ instruction: 'INSTRUCTION_HOLD', native: true }],
+      present: true,
+    },
+    {
+      name: 'native false is reported as false',
+      input: [{ instruction: 'INSTRUCTION_SWAP', native: false, contracts: [{ address: CAIP10, addressFormat: 'caip10' }] }],
+      expected: [{ instruction: 'INSTRUCTION_SWAP', native: false, contracts: [{ address: CAIP10, addressFormat: 'caip10' }] }],
       present: true,
     },
   ];

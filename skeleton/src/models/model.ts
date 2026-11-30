@@ -399,7 +399,13 @@ export type ContractCapability = {
 
 export type InstructionCapability = {
   instruction: string;
+  /** the contracts the instruction can run through; absent or empty when it is native only */
   contracts?: ContractCapability[];
+  /**
+   * the adapter runs the instruction its own way when the router names no contract (default false).
+   * An instruction must be native or list at least one contract; the router refuses the list otherwise.
+   */
+  native?: boolean;
 };
 
 export type AssetCreationResult = {

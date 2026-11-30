@@ -17,17 +17,21 @@ const body = {
 const listed: InstructionCapability[] = [
   {
     instruction: 'INSTRUCTION_TRANSFER',
+    native: true,
     contracts: [{ address: CAIP10, addressFormat: 'caip10', restrictions: { minAmount: '1' } }, { address: 'custody-api', addressFormat: 'opaque' }],
   },
-  { instruction: 'INSTRUCTION_ISSUE' },
+  { instruction: 'INSTRUCTION_ISSUE', native: true },
+  { instruction: 'INSTRUCTION_SWAP', contracts: [{ address: CAIP10, addressFormat: 'caip10' }] },
 ];
 
 const expectedListed = [
   {
     instruction: 'INSTRUCTION_TRANSFER',
+    native: true,
     contracts: [{ address: CAIP10, addressFormat: 'caip10', restrictions: { minAmount: '1' } }, { address: 'custody-api', addressFormat: 'opaque' }],
   },
-  { instruction: 'INSTRUCTION_ISSUE' },
+  { instruction: 'INSTRUCTION_ISSUE', native: true },
+  { instruction: 'INSTRUCTION_SWAP', native: false, contracts: [{ address: CAIP10, addressFormat: 'caip10' }] },
 ];
 
 const unused = {} as any;
@@ -69,7 +73,7 @@ describe('POST /api/assets/getCapabilities', () => {
       expected: { errors: [{ code: 0, message: 'no such asset' }] },
     },
     {
-      name: 'listed capabilities keep contracts and restrictions, absent fields stay absent',
+      name: 'listed capabilities keep native, contracts and restrictions, absent fields stay absent',
       service: { getCapabilities: async () => listed },
       status: 200,
       expected: { capabilities: expectedListed },

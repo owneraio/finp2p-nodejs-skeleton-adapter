@@ -773,12 +773,17 @@ export interface components {
     asset: {
       ledgerIdentifier: components['schemas']['ledgerAssetIdentifier'];
     } & components['schemas']['finp2pAssetBase'];
-    /** @description One instruction the asset supports on its ledger and, when the ledger routes it through contracts, the contracts it can use. */
+    /** @description One instruction the asset supports on its ledger, the contracts it can run through and whether it can run natively. An instruction sets `native` or lists at least one contract; the router refuses the list otherwise, with error 7361. */
     instructionCapabilities: {
       /** @description Instruction capability id. This is a string on purpose, so that the router can reject an invalid list with its own error instead of failing to decode the response. The valid ids are INSTRUCTION_HOLD, INSTRUCTION_TRANSFER, INSTRUCTION_RELEASE, INSTRUCTION_ISSUE, INSTRUCTION_REVERT_HOLD, INSTRUCTION_REDEEM, INSTRUCTION_MOVE and INSTRUCTION_SWAP. Any other value, and INSTRUCTION_AWAIT (a router step), makes the capability list invalid, and the router answers error 7361. */
       instruction: string;
-      /** @description Absent or empty when the instruction runs without a contract. */
+      /** @description The contracts the instruction can run through. Optional. Absent or empty when the instruction is native only. */
       contracts?: components['schemas']['contractCapability'][];
+      /**
+             * @description Native means the router names no contract and the adapter runs the instruction its own way. Set it only where the adapter has such a default path that does not hide a contract choice. An instruction the adapter can run only through a contract lists contracts and leaves native false. The router then sends neither `executionContext.contract` nor `executionContext.contractFormat`. An adapter refuses a request with no `executionContext.contract` for an instruction it does not mark native.
+             * @default false
+             */
+      native: boolean;
     };
     /** @description A contract the instruction can use, identified by its address and format. Names and descriptions for display come from a data provider, not from this list. */
     contractCapability: {
@@ -1020,7 +1025,7 @@ export interface components {
              * @description execution instruction sequence number
              */
       instructionSequenceNumber: number;
-      /** @description The contract the instruction must run through, its address as the asset's list gives it under the instruction. A SWAP, and a settlement instruction the plan carries once for every leg, carry the first asset's spelling, so compare it with your listed addresses after normalizing both by the format in `contractFormat`. Sent only when the router chose one. */
+      /** @description The contract the instruction must run through, its address as the asset's list gives it under the instruction. A SWAP, and a settlement instruction the plan carries once for every leg, carry the first asset's spelling, so compare it with your listed addresses after normalizing both by the format in `contractFormat`. Sent only when the router chose a contract; a native instruction sends neither `contract` nor `contractFormat`. */
       contract?: string;
       /** @description The format of `contract`, so that an adapter can normalize and compare the address without guessing. Sent with `contract`; absent when `contract` is absent. */
       contractFormat?: components['schemas']['contractAddressFormat'];

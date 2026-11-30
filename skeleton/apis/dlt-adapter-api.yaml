@@ -1509,7 +1509,7 @@ components:
         - $ref: 'common-external-components.yaml#/components/schemas/finp2pAssetBase'
     instructionCapabilities:
       type: 'object'
-      description: 'One instruction the asset supports on its ledger and, when the ledger routes it through contracts, the contracts it can use.'
+      description: 'One instruction the asset supports on its ledger, the contracts it can run through and whether it can run natively. An instruction sets `native` or lists at least one contract; the router refuses the list otherwise, with error 7361.'
       required: ['instruction']
       properties:
         instruction:
@@ -1519,9 +1519,13 @@ components:
           x-autoMinLength: true
         contracts:
           type: 'array'
-          description: 'Absent or empty when the instruction runs without a contract.'
+          description: 'The contracts the instruction can run through. Optional. Absent or empty when the instruction is native only.'
           items:
             $ref: '#/components/schemas/contractCapability'
+        native:
+          type: 'boolean'
+          default: false
+          description: 'Native means the router names no contract and the adapter runs the instruction its own way. Set it only where the adapter has such a default path that does not hide a contract choice. An instruction the adapter can run only through a contract lists contracts and leaves native false. The router then sends neither `executionContext.contract` nor `executionContext.contractFormat`. An adapter refuses a request with no `executionContext.contract` for an instruction it does not mark native.'
     contractCapability:
       type: 'object'
       description: 'A contract the instruction can use, identified by its address and format. Names and descriptions for display come from a data provider, not from this list.'
@@ -1914,7 +1918,7 @@ components:
           description: 'execution instruction sequence number'
         contract:
           type: 'string'
-          description: 'The contract the instruction must run through, its address as the asset''s list gives it under the instruction. A SWAP, and a settlement instruction the plan carries once for every leg, carry the first asset''s spelling, so compare it with your listed addresses after normalizing both by the format in `contractFormat`. Sent only when the router chose one.'
+          description: 'The contract the instruction must run through, its address as the asset''s list gives it under the instruction. A SWAP, and a settlement instruction the plan carries once for every leg, carry the first asset''s spelling, so compare it with your listed addresses after normalizing both by the format in `contractFormat`. Sent only when the router chose a contract; a native instruction sends neither `contract` nor `contractFormat`.'
           pattern: '.*\S.*'
           x-autoMinLength: true
         contractFormat:
