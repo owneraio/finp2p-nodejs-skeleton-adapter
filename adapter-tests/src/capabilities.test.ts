@@ -14,7 +14,12 @@ import {
 type Capabilities = LedgerAPI['schemas']['instructionCapabilities'][];
 type Contract = LedgerAPI['schemas']['contractCapability'];
 
-const INSTRUCTION_ID = /^INSTRUCTION_[A-Z0-9_]+$/;
+// The ids the API accepts (the instructionCapability id description); the router refuses any other,
+// including INSTRUCTION_UNSPECIFIED and the router step INSTRUCTION_AWAIT.
+const INSTRUCTION_IDS = [
+  'INSTRUCTION_HOLD', 'INSTRUCTION_TRANSFER', 'INSTRUCTION_RELEASE', 'INSTRUCTION_ISSUE',
+  'INSTRUCTION_REVERT_HOLD', 'INSTRUCTION_REDEEM', 'INSTRUCTION_MOVE', 'INSTRUCTION_SWAP',
+];
 const ADDRESS = /^\S(.*\S)?$/;
 const AMOUNT = /^[0-9]+(\.[0-9]+)?$/;
 const TRANSFER = 'INSTRUCTION_TRANSFER';
@@ -30,8 +35,7 @@ const expectValidCapabilities = (capabilities: Capabilities) => {
   const instructions = capabilities.map(({ instruction }) => instruction);
   expect(new Set(instructions).size).toBe(instructions.length);
   for (const { instruction, contracts } of capabilities) {
-    expect(instruction).toMatch(INSTRUCTION_ID);
-    expect(instruction).not.toBe('INSTRUCTION_AWAIT');
+    expect(INSTRUCTION_IDS).toContain(instruction);
     const keys = (contracts ?? []).map(contractKey);
     expect(new Set(keys).size).toBe(keys.length);
     for (const { address, addressFormat, restrictions } of contracts ?? []) {
@@ -125,9 +129,11 @@ export function capabilitiesTests(ledger?: Partial<LedgerProfile>, options?: Cap
     const buildTransfer = (
       { seller, buyer, asset }: Awaited<ReturnType<typeof setupTransfer>>,
       contract: string,
+      contractFormat: Contract['addressFormat'],
     ) => builder.buildSignedTransferRequest({
       seller, buyer, asset, amount: scenario.AMOUNT, settlementAmount: scenario.SETTLEMENT_AMOUNT,
-      executionContext: { executionPlanId: generateId(), instructionSequenceNumber: 1, contract },
+      // the router always sends the format with the contract
+      executionContext: { executionPlanId: generateId(), instructionSequenceNumber: 1, contract, contractFormat },
     });
 
     test('create asset reports capabilities in the response', async () => {
@@ -160,7 +166,7 @@ export function capabilitiesTests(ledger?: Partial<LedgerProfile>, options?: Cap
       const { seller, buyer, asset, capabilities } = setup;
       const contract = transferContract(capabilities);
 
-      const receipt = await TestHelpers.transferAndGetReceipt(client, await buildTransfer(setup, contract.address));
+      const receipt = await TestHelpers.transferAndGetReceipt(client, await buildTransfer(setup, contract.address, contract.addressFormat));
 
       expect(receipt.operationType).toBe('transfer');
       await client.expectBalance({ finId: seller.finId, asset }, scenario.ISSUED - scenario.AMOUNT);
@@ -179,7 +185,7 @@ export function capabilitiesTests(ledger?: Partial<LedgerProfile>, options?: Cap
       }
       expect(sameContract({ address: respelled, addressFormat }, { address, addressFormat })).toBe(true);
 
-      const receipt = await TestHelpers.transferAndGetReceipt(client, await buildTransfer(setup, respelled));
+      const receipt = await TestHelpers.transferAndGetReceipt(client, await buildTransfer(setup, respelled, addressFormat));
 
       expect(receipt.operationType).toBe('transfer');
       await client.expectBalance({ finId: seller.finId, asset }, scenario.ISSUED - scenario.AMOUNT);
@@ -196,7 +202,7 @@ export function capabilitiesTests(ledger?: Partial<LedgerProfile>, options?: Cap
       for (const listed of transferContracts(capabilities)) {
         expect(sameContract({ address: unlisted, addressFormat: contract.addressFormat }, listed)).toBe(false);
       }
-      const request = await buildTransfer(setup, unlisted);
+      const request = await buildTransfer(setup, unlisted, contract.addressFormat);
 
       const result = await TestHelpers.executeAndWaitForCompletion(client, () => client.tokens.transfer(request));
 
