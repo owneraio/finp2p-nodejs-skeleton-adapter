@@ -71,18 +71,73 @@ describe('the data feed\'s state in Postgres', () => {
   });
 
   it('diffs against the accepted data as jsonb: key order does not count, a value does', async () => {
+    const round = await store.claim('d', schedule);
+    if (!round.claimed) throw new Error('not claimed');
     const a = item('US0000000001', { name: 'Bond', nested: { b: 1, a: [1, 2] } });
     expect(await store.changed('d', [a])).toEqual([{ item: a }]);
-    await store.accepted('d', [{ item: a, timestamp: 1_000 }]);
+    await store.accepted('d', round.roundId, [{ item: a, timestamp: 1_000 }]);
     const reordered = item('US0000000001', { nested: { a: [1, 2], b: 1 }, name: 'Bond' });
     const renamed = item('US0000000001', { name: 'Renamed', nested: { b: 1, a: [1, 2] } });
     const other = item('US0000000002', { name: 'Other' });
     expect(await store.changed('d', [reordered, renamed, other])).toEqual([{ item: renamed, lastTimestamp: 1_000 }, { item: other }]);
     expect(await store.changed('e', [reordered])).toEqual([{ item: reordered }]);
-    await store.accepted('d', [{ item: renamed, timestamp: 2_000 }]);
+    await store.accepted('d', round.roundId, [{ item: renamed, timestamp: 2_000 }]);
     expect(await store.changed('d', [renamed])).toEqual([]);
     const { rows } = await pool.query(`SELECT data, timestamp FROM ${SCHEMA}.feed_items i JOIN ${SCHEMA}.feed_sources s ON s.id = i.source_id WHERE s.source = 'd'`);
     expect(rows).toEqual([{ data: renamed.data, timestamp: '2000' }]);
+  });
+
+  it('claims many new sources at once on a small pool without running out of connections', async () => {
+    const small = new Pool({ connectionString: container.connectionString, max: 2 });
+    try {
+      const fresh = new PgFeedStore(small, SCHEMA);
+      const claims = Promise.all(['p1', 'p2', 'p3', 'p4', 'p5'].map((s) => fresh.claim(s, schedule)));
+      const stuck = new Promise((_r, reject) => { setTimeout(() => reject(new Error('the claims hang: the pool ran dry')), 10_000).unref(); });
+      expect((await Promise.race([claims, stuck]) as { claimed: boolean }[]).every((c) => c.claimed)).toBe(true);
+    } finally {
+      await small.end();
+    }
+  });
+
+  it('does not move the incremental cursor past a round that left items rejected', async () => {
+    const back = () => pool.query(`UPDATE ${SCHEMA}.feed_rounds r SET started_at = started_at - interval '2 hours' FROM ${SCHEMA}.feed_sources s WHERE s.id = r.source_id AND s.source = 'i'`);
+    const first = await store.claim('i', schedule);
+    if (!first.claimed) throw new Error('not claimed');
+    await store.finish(first.roundId, { ...counts, rejected: 1 });
+    await back();
+    const second = await store.claim('i', schedule);
+    expect(second).toEqual({ claimed: true, roundId: expect.any(Number) }); // no since: nothing clean yet
+    if (!second.claimed) throw new Error('not claimed');
+    await store.finish(second.roundId, counts);
+    await back();
+    const third = await store.claim('i', schedule);
+    if (!third.claimed) throw new Error('not claimed');
+    await store.finish(third.roundId, { ...counts, rejected: 2 });
+    await back();
+    const { rows } = await pool.query(`SELECT started_at FROM ${SCHEMA}.feed_rounds WHERE id = $1`, [second.roundId]);
+    const fourth = await store.claim('i', schedule);
+    expect(fourth).toEqual({ claimed: true, roundId: expect.any(Number), since: rows[0].started_at }); // the clean second round, not the third
+  });
+
+  it('refuses what a round accepted once its lease ran out, so a stale process cannot overwrite a newer round', async () => {
+    const short = { ...schedule, leaseMs: 1 };
+    const stale = await store.claim('j', short);
+    if (!stale.claimed) throw new Error('not claimed');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await expect(store.accepted('j', stale.roundId, [{ item: item('US0000000001', { name: 'stale' }), timestamp: 1 }])).rejects.toThrow(/no longer running/);
+    // A late finish does not count the round as done either.
+    await store.finish(stale.roundId, counts);
+    expect(await store.status('j', short)).toMatchObject({ lastRound: { id: stale.roundId, state: 'failed' } });
+    const { rows } = await pool.query(`SELECT 1 FROM ${SCHEMA}.feed_items i JOIN ${SCHEMA}.feed_sources s ON s.id = i.source_id WHERE s.source = 'j'`);
+    expect(rows).toEqual([]);
+  });
+
+  it('never moves a kept timestamp back', async () => {
+    const round = await store.claim('k', schedule);
+    if (!round.claimed) throw new Error('not claimed');
+    await store.accepted('k', round.roundId, [{ item: item('US0000000001', { name: 'newer' }), timestamp: 2_000 }]);
+    await store.accepted('k', round.roundId, [{ item: item('US0000000001', { name: 'older' }), timestamp: 1_000 }]);
+    expect(await store.changed('k', [item('US0000000001', { name: 'newer' })])).toEqual([]);
   });
 
   it('keeps 30 days of rounds, and the last good one whatever its age', async () => {

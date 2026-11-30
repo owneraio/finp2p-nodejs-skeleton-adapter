@@ -13,7 +13,12 @@ export interface DataItem {
 
 /** What the publisher tells a provider about the round it asks items for. */
 export interface FetchContext {
-  /** When the source's last successful round started; absent before the first. A source that can fetch only what changed since then may; one that cannot lists everything, and the diff keeps only the changes. */
+  /**
+   * When the source's last done round that left nothing rejected started;
+   * absent before the first. A source that can fetch only what changed since
+   * then may (a rejected item is then listed again until accepted); one that
+   * cannot lists everything, and the diff keeps only the changes.
+   */
   since?: Date;
 }
 

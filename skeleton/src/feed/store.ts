@@ -54,7 +54,12 @@ export interface ChangedItem {
  * memory: a restart reads when each source is next due, and what was sent.
  */
 export interface FeedStore {
-  /** Starts a round for the source if one is due and none is running, in one step, so two processes cannot both start it. */
+  /**
+   * Starts a round for the source if one is due and none is running, in one
+   * step, so two processes cannot both start it. Its `since` is the start of
+   * the last done round that left nothing rejected, so a source fetching
+   * incrementally lists a rejected item again.
+   */
   claim(source: string, schedule: FeedSchedule): Promise<FeedClaim>;
   /** How long until the source's next round may start: 0 when it is due. */
   dueIn(source: string, schedule: FeedSchedule): Promise<number>;
@@ -63,8 +68,8 @@ export interface FeedStore {
   finish(roundId: number, counts: FeedRoundCounts, error?: string): Promise<void>;
   /** Of these items (the very objects passed in), the ones whose data differs from what the router last accepted. */
   changed(source: string, items: DataItem[]): Promise<ChangedItem[]>;
-  /** Keeps what the router accepted, as the data the next rounds diff against. */
-  accepted(source: string, items: StampedItem[]): Promise<void>;
+  /** Keeps what the router accepted, as the data the next rounds diff against; only while the round holds its lease (throws otherwise), so a stale process cannot overwrite a newer round. */
+  accepted(source: string, roundId: number, items: StampedItem[]): Promise<void>;
   status(source: string, schedule: FeedSchedule): Promise<FeedSourceStatus>;
 }
 
@@ -129,7 +134,7 @@ export class InMemoryFeedStore implements FeedStore {
   async claim(source: string, schedule: FeedSchedule): Promise<FeedClaim> {
     const wait = await this.dueIn(source, schedule);
     if (wait > 0) return { claimed: false, retryInMs: wait };
-    const lastDone = this.finished(source).find((r) => r.state === 'done');
+    const lastDone = this.finished(source).find((r) => r.state === 'done' && r.rejected === 0);
     const round: MemoryRound = { id: this.rounds.length + 1, source, state: 'running', startedAt: this.now(), leaseUntil: new Date(this.clock() + schedule.leaseMs), listed: 0, changed: 0, accepted: 0, rejected: 0 };
     this.rounds.push(round);
     return { claimed: true, roundId: round.id, ...(lastDone ? { since: lastDone.startedAt } : {}) };
@@ -142,15 +147,20 @@ export class InMemoryFeedStore implements FeedStore {
   }
 
   async renew(roundId: number, schedule: FeedSchedule): Promise<void> {
-    const round = this.rounds[roundId - 1];
-    if (round) this.expire(round.source);
-    if (round?.state !== 'running') throw new Error(`data feed round ${roundId} is no longer running: its lease ran out`);
+    const round = this.holds(roundId);
+    if (!round) throw new Error(`data feed round ${roundId} is no longer running: its lease ran out`);
     round.leaseUntil = new Date(this.clock() + schedule.leaseMs);
   }
 
-  async finish(roundId: number, counts: FeedRoundCounts, error?: string): Promise<void> {
+  private holds(roundId: number): MemoryRound | undefined {
     const round = this.rounds[roundId - 1];
-    if (round?.state !== 'running') return;
+    if (round) this.expire(round.source);
+    return round?.state === 'running' ? round : undefined;
+  }
+
+  async finish(roundId: number, counts: FeedRoundCounts, error?: string): Promise<void> {
+    const round = this.holds(roundId);
+    if (!round) return;
     Object.assign(round, counts, { state: error ? 'failed' : 'done', finishedAt: this.now(), leaseUntil: undefined, ...(error ? { error } : {}) });
   }
 
@@ -164,8 +174,12 @@ export class InMemoryFeedStore implements FeedStore {
     });
   }
 
-  async accepted(source: string, items: StampedItem[]): Promise<void> {
-    for (const { item, timestamp } of items) this.items.set(this.key(source, item), { data: canonicalJson(item.data), timestamp });
+  async accepted(source: string, roundId: number, items: StampedItem[]): Promise<void> {
+    if (!this.holds(roundId)) throw new Error(`data feed round ${roundId} is no longer running: its lease ran out`);
+    for (const { item, timestamp } of items) {
+      const key = this.key(source, item);
+      if ((this.items.get(key)?.timestamp ?? -Infinity) <= timestamp) this.items.set(key, { data: canonicalJson(item.data), timestamp });
+    }
   }
 
   async status(source: string, schedule: FeedSchedule): Promise<FeedSourceStatus> {
