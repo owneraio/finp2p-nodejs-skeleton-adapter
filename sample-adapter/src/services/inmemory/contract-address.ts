@@ -11,8 +11,7 @@ const MAX_ADDRESS_BYTES = 1024;
 const MAX_PORT = 65535;
 const SCHEME = /^([A-Za-z][A-Za-z0-9+.-]*):/;
 const HOST_CHARS = /^[A-Za-z0-9\-_.~!$&'()*+,;=<>"]$/;
-const VALID_ENCODED_PATH = /^[A-Za-z0-9\-_.~!$&'()*+,;=:@[\]%/]*$/;
-const PATH_LITERALS = /^[A-Za-z0-9\-_.~$&+,/:;=@]$/;
+const PATH_LITERALS = /^[A-Za-z0-9\-_.~!$&'()*+,;=:@[\]%/]$/;
 const UNRESERVED = /^[A-Za-z0-9\-._~]$/;
 const DEFAULT_PORTS: Record<string, string> = { http: '80', https: '443' };
 const HEX = /^[0-9a-fA-F]{2}$/;
@@ -53,35 +52,17 @@ const normalizeCaip10 = (address: string): string | undefined => {
     : undefined;
 };
 
-/** Decodes a path the way a URL parser does; undefined for a malformed percent escape. */
-const unescapePath = (raw: string): number[] | undefined => {
-  const bytes: number[] = [];
-  for (let i = 0; i < raw.length; i += 1) {
-    if (raw[i] !== '%') {
-      const char = String.fromCodePoint(raw.codePointAt(i)!);
-      bytes.push(...Buffer.from(char, 'utf8'));
-      i += char.length - 1;
-    } else if (hasEscapeAt(raw, i)) {
-      bytes.push(parseInt(raw.slice(i + 1, i + 3), 16));
-      i += 2;
-    } else {
-      return undefined;
-    }
-  }
-  return bytes;
-};
-
-const escapePath = (bytes: number[]): string => bytes
-  .map((b) => (b < 0x80 && PATH_LITERALS.test(String.fromCharCode(b)) ? String.fromCharCode(b) : `%${b.toString(16).toUpperCase().padStart(2, '0')}`))
-  .join('');
-
-/** The path as it is written on the wire: as given when that is valid, else re-escaped. */
+/**
+ * Escapes the bytes a path cannot carry as written and keeps existing escapes, so an escaped
+ * slash stays apart from a literal one. Undefined for a malformed percent escape.
+ */
 const escapedPath = (raw: string): string | undefined => {
-  const bytes = unescapePath(raw);
-  if (bytes === undefined) {
+  if (!validEscapes(raw)) {
     return undefined;
   }
-  return VALID_ENCODED_PATH.test(raw) ? raw : escapePath(bytes);
+  return [...Buffer.from(raw, 'utf8')]
+    .map((b) => (b < 0x80 && PATH_LITERALS.test(String.fromCharCode(b)) ? String.fromCharCode(b) : `%${b.toString(16).toUpperCase().padStart(2, '0')}`))
+    .join('');
 };
 
 /** Uppercases percent-encoded hex and decodes unreserved characters (RFC 3986 6.2.2.2). */
@@ -230,15 +211,7 @@ const normalizeUrl = (address: string): string | undefined => {
   return `${scheme}:${hasAuthority ? `//${host}` : ''}${path}${query}`;
 };
 
-/**
- * The form the router compares two addresses in, or undefined when the address is not valid
- * for its format. Every format: at most 1024 bytes, valid UTF-8, no control or format characters.
- * caip10: namespace lowercased, an eip155 account lowercased too, a decimal eip155 chain reference.
- * url: scheme and host lowercased (ASCII letters only), port without leading zeros and without the
- * default for http and https, percent-encoding normalized, empty path "/", dot segments kept.
- * opaque: kept exactly.
- */
-export const normalizeContractAddress = (address: string, format: ContractAddressFormat): string | undefined => {
+const normalizeByFormat = (address: string, format: ContractAddressFormat): string | undefined => {
   if (!validText(address)) {
     return undefined;
   }
@@ -248,6 +221,21 @@ export const normalizeContractAddress = (address: string, format: ContractAddres
     case 'opaque': return trimmed(address) ? address : undefined;
     default: return undefined;
   }
+};
+
+/**
+ * The form the router compares two addresses in, or undefined when the address is not valid
+ * for its format. Every format: at most 1024 bytes as written and normalized, valid UTF-8, no
+ * control or format characters.
+ * caip10: namespace lowercased, an eip155 account lowercased too, a decimal eip155 chain reference.
+ * url: scheme and host lowercased (ASCII letters only), port without leading zeros and without the
+ * default for http and https, percent-encoding normalized, empty path "/", dot segments kept.
+ * opaque: kept exactly.
+ */
+export const normalizeContractAddress = (address: string, format: ContractAddressFormat): string | undefined => {
+  const normalized = normalizeByFormat(address, format);
+  // escaping can make an address longer, so the limit holds for the normalized form too
+  return normalized !== undefined && Buffer.byteLength(normalized, 'utf8') <= MAX_ADDRESS_BYTES ? normalized : undefined;
 };
 
 export const isValidContractAddress = (address: string, format: ContractAddressFormat): boolean =>

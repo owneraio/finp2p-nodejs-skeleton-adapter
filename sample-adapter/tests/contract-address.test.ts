@@ -74,6 +74,12 @@ const normalizeCases: NormalizeCase[] = [
   { name: 'invalid percent escape in the query', format: 'url', address: 'https://example.com/?x=%zz' },
   { name: 'truncated percent escape in the query', format: 'url', address: 'https://example.com/?x=%4' },
   { name: 'invalid percent escape in the opaque part', format: 'url', address: 'urn:example:%zz' },
+  { name: 'escaped slash beside a non-ASCII character stays escaped', format: 'url', address: 'https://x.example/caf\u00e9%2Fv1', want: 'https://x.example/caf%C3%A9%2Fv1' },
+  { name: 'literal slash beside a non-ASCII character', format: 'url', address: 'https://x.example/caf\u00e9/v1', want: 'https://x.example/caf%C3%A9/v1' },
+  { name: 'escaped slash in lowercase hex beside a non-ASCII character', format: 'url', address: 'https://x.example/caf\u00e9%2fv1', want: 'https://x.example/caf%C3%A9%2Fv1' },
+  { name: 'parentheses kept beside a non-ASCII character', format: 'url', address: 'https://x.example/caf\u00e9(1)', want: 'https://x.example/caf%C3%A9(1)' },
+  { name: 'path literals kept beside a non-ASCII character', format: 'url', address: "https://x.example/\u00e9!'()*[]", want: "https://x.example/%C3%A9!'()*[]" },
+  { name: 'characters a path cannot carry are escaped', format: 'url', address: 'https://x.example/a"b<c>d\\e^f`g{h|i}j', want: 'https://x.example/a%22b%3Cc%3Ed%5Ce%5Ef%60g%7Bh%7Ci%7Dj' },
 
   // url host
   { name: 'https with an empty host', format: 'url', address: 'https:///a' },
@@ -131,6 +137,9 @@ const normalizeCases: NormalizeCase[] = [
   { name: 'url with a non-ASCII path is escaped', format: 'url', address: 'https://x.com/caf\u00e9', want: 'https://x.com/caf%C3%A9' },
   { name: 'url with a non-ASCII path next to a non-ASCII host', format: 'url', address: 'https://\u00e9.example/\u4e2d', want: 'https://\u00e9.example/%E4%B8%AD' },
   { name: 'url at the length limit', format: 'url', address: `https://x.com/${'a'.repeat(1024 - 'https://x.com/'.length)}`, want: `https://x.com/${'a'.repeat(1024 - 'https://x.com/'.length)}` },
+  { name: 'address that normalizes past 1024 bytes', format: 'url', address: `https://x.example/${'\u00e9'.repeat(500)}` },
+  { name: 'address near the limit that grows past it when escaped', format: 'url', address: `https://x.example/${'\u00e9'.repeat(168)}` },
+  { name: 'address that stays within the limit once escaped', format: 'url', address: `https://x.example/${'\u00e9'.repeat(167)}`, want: `https://x.example/${'%C3%A9'.repeat(167)}` },
   { name: 'url over the length limit', format: 'url', address: `https://x.com/${'a'.repeat(1025 - 'https://x.com/'.length)}` },
   { name: 'url of many short dot segments over the limit', format: 'url', address: `https://x.com/${'a/../'.repeat(300)}` },
   { name: 'caip10 with a NUL', format: 'caip10', address: `eip155:1:${EVM_LOWER}\x00` },
@@ -178,6 +187,7 @@ const canonicalCases: { name: string; format: ContractAddressFormat; address: st
   { name: 'eip155 on a long chain id', format: 'caip10', address: `eip155:11155111:${EVM_LOWER}` },
   { name: 'solana', format: 'caip10', address: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAaKv' },
   { name: 'https with a path', format: 'url', address: 'https://swap.example.com/v1/swap' },
+  { name: 'escaped slash and non-ASCII path', format: 'url', address: 'https://x.example/caf%C3%A9%2Fv1' },
   { name: 'https root', format: 'url', address: 'https://swap.example.com/' },
   { name: 'https with a custom port and query', format: 'url', address: 'https://swap.example.com:8443/v1?a=b' },
   { name: 'http', format: 'url', address: 'http://localhost:8080/a' },
@@ -192,6 +202,8 @@ type EqualCase = { name: string; a: [ContractAddressFormat, string]; b: [Contrac
 
 const equalCases: EqualCase[] = [
   { name: 'two spellings of one URL', a: ['url', 'https://Swap.Example.com:443'], b: ['url', 'https://swap.example.com/'], want: true },
+  { name: 'escaped and literal slash differ beside a non-ASCII character', a: ['url', 'https://x.example/caf\u00e9%2Fv1'], b: ['url', 'https://x.example/caf\u00e9/v1'], want: false },
+  { name: 'escaped and literal parentheses agree', a: ['url', 'https://x.example/caf\u00e9(1)'], b: ['url', 'https://x.example/caf%C3%A9(1)'], want: true },
   { name: 'opaque part hex case', a: ['url', 'urn:example:%2f'], b: ['url', 'urn:example:%2F'], want: true },
   { name: 'opaque part unreserved escape', a: ['url', 'mailto:%41@b.com'], b: ['url', 'mailto:A@b.com'], want: true },
   { name: 'identical invalid query escape is not equal', a: ['url', 'https://x.com/?x=%zz'], b: ['url', 'https://x.com/?x=%zz'], want: false },
@@ -245,6 +257,16 @@ describe.each([
     if (want !== undefined) {
       expect(impl.sameContract({ address, addressFormat: format }, { address: want, addressFormat: format })).toBe(true);
     }
+  });
+
+  test.each(normalizeCases)('normalizing twice changes nothing: $name', ({ format, address }) => {
+    const once = impl.normalizeContractAddress(address, format);
+    if (once === undefined) {
+      return;
+    }
+
+    expect(impl.normalizeContractAddress(once, format)).toBe(once);
+    expect(Buffer.byteLength(once, 'utf8')).toBeLessThanOrEqual(1024);
   });
 
   test.each(equalCases)('equal: $name', ({ a, b, want }) => {
