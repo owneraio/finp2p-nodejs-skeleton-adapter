@@ -30,12 +30,15 @@ const comparable = ({ address, addressFormat }: Contract) => normalizeContractAd
 /** The contract key the router compares: its format and the normalized address. */
 const contractKey = (contract: Contract) => `${contract.addressFormat}|${comparable(contract)}`;
 
-/** Asserts a capability list follows the adapter API: ids, contract addresses and formats, limits. */
+/** Asserts a capability list follows the adapter API: ids, native or a contract, contract addresses and formats, limits. */
 const expectValidCapabilities = (capabilities: Capabilities) => {
   const instructions = capabilities.map(({ instruction }) => instruction);
   expect(new Set(instructions).size).toBe(instructions.length);
-  for (const { instruction, contracts } of capabilities) {
+  for (const { instruction, contracts, native } of capabilities) {
     expect(INSTRUCTION_IDS).toContain(instruction);
+    // the router refuses an instruction that is neither native nor lists a contract
+    expect([undefined, true, false]).toContain(native);
+    expect(native === true || (contracts ?? []).length > 0).toBe(true);
     const keys = (contracts ?? []).map(contractKey);
     expect(new Set(keys).size).toBe(keys.length);
     for (const { address, addressFormat, restrictions } of contracts ?? []) {
@@ -52,8 +55,9 @@ const expectValidCapabilities = (capabilities: Capabilities) => {
 };
 
 /** Capabilities with every address in its normalized form, as the router would compare two lists. */
-const normalized = (capabilities: Capabilities) => capabilities.map(({ instruction, contracts }) => ({
+const normalized = (capabilities: Capabilities) => capabilities.map(({ instruction, contracts, native }) => ({
   instruction,
+  native: native === true,
   contracts: contracts?.map((contract) => ({
     ...contract, address: comparable(contract),
   })),
@@ -72,7 +76,8 @@ export interface CapabilitiesTestOptions {
  * the adapter must list a contract for `INSTRUCTION_TRANSFER` that admits the amount sent; the
  * suite runs a transfer through a listed contract, through another spelling of it, and one through
  * an unlisted address that must be refused, comparing addresses the way the router does:
- * normalized by format.
+ * normalized by format. It also sends a transfer with no contract: one the adapter does not mark
+ * native must be refused, one it marks native must run.
  */
 export function capabilitiesTests(ledger?: Partial<LedgerProfile>, options?: CapabilitiesTestOptions) {
   describe('Asset Capabilities', () => {
@@ -135,6 +140,13 @@ export function capabilitiesTests(ledger?: Partial<LedgerProfile>, options?: Cap
       // the router always sends the format with the contract
       executionContext: { executionPlanId: generateId(), instructionSequenceNumber: 1, contract, contractFormat },
     });
+
+    // the router names no contract for a native instruction, and sends neither contract nor contractFormat
+    const buildContractlessTransfer = ({ seller, buyer, asset }: Awaited<ReturnType<typeof setupTransfer>>) =>
+      builder.buildSignedTransferRequest({
+        seller, buyer, asset, amount: scenario.AMOUNT, settlementAmount: scenario.SETTLEMENT_AMOUNT,
+        executionContext: { executionPlanId: generateId(), instructionSequenceNumber: 1 },
+      });
 
     test('create asset reports capabilities in the response', async () => {
       const { created } = await createAsset();
@@ -210,6 +222,39 @@ export function capabilitiesTests(ledger?: Partial<LedgerProfile>, options?: Cap
       expect(result.response).toBeUndefined();
       await client.expectBalance({ finId: seller.finId, asset }, scenario.ISSUED);
       await client.expectBalance({ finId: buyer.finId, asset }, 0);
+    });
+
+    test('a transfer with no contract is refused without moving funds when TRANSFER is not native', async () => {
+      const setup = await setupTransfer();
+      const { seller, buyer, asset, capabilities } = setup;
+      const entry = capabilities.find(({ instruction }) => instruction === TRANSFER);
+      if (!entry || entry.native === true) {
+        // the adapter lists no TRANSFER, or runs it natively; the next test covers that case
+        return;
+      }
+
+      const result = await TestHelpers.executeAndWaitForCompletion(client, async () => client.tokens.transfer(await buildContractlessTransfer(setup)));
+
+      expect(result.error).toBeDefined();
+      expect(result.response).toBeUndefined();
+      await client.expectBalance({ finId: seller.finId, asset }, scenario.ISSUED);
+      await client.expectBalance({ finId: buyer.finId, asset }, 0);
+    });
+
+    test('a transfer with no contract executes and moves the funds when TRANSFER is native', async () => {
+      const setup = await setupTransfer();
+      const { seller, buyer, asset, capabilities } = setup;
+      const entry = capabilities.find(({ instruction }) => instruction === TRANSFER);
+      if (entry?.native !== true) {
+        // the adapter does not mark TRANSFER native; the previous test covers that case
+        return;
+      }
+
+      const receipt = await TestHelpers.transferAndGetReceipt(client, await buildContractlessTransfer(setup));
+
+      expect(receipt.operationType).toBe('transfer');
+      await client.expectBalance({ finId: seller.finId, asset }, scenario.ISSUED - scenario.AMOUNT);
+      await client.expectBalance({ finId: buyer.finId, asset }, scenario.AMOUNT);
     });
   });
 }
