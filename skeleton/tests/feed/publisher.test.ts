@@ -110,6 +110,28 @@ describe('publishing providers\' items to the router', () => {
     expect(asked).toEqual([undefined, new Date(first)]);
   });
 
+  it('lists a rejected item again for a source that fetches incrementally: the cursor stays before it', async () => {
+    let reject = true;
+    const { ingest, calls } = router((_s, items) => items.map((s) => (reject ? { ...accept(s), status: 'rejected' as const } : accept(s))));
+    const { publisher, clock, later } = publisherOf(ingest);
+    const changedAt = clock.t;
+    // Lists only what changed after `since`: the item changed once, before the first round.
+    give(publisher, [{ source: 'ownera:incremental', dataTypes: ['assetHeader'], async *items({ since }) { yield !since || since.getTime() <= changedAt ? [item('US0000000001')] : []; } }]);
+    expect((await publisher.round())[0]).toMatchObject({ rejected: 1 });
+    reject = false;
+    later(HOUR);
+    expect((await publisher.round())[0]).toMatchObject({ listed: 1, accepted: 1 });
+    later(HOUR);
+    expect((await publisher.round())[0]).toMatchObject({ listed: 0 });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('refuses to keep what a round accepted after its lease ran out, and ends the round', async () => {
+    const { publisher, later } = publisherOf(async (_s, items) => { later(6 * MINUTE); return items.map(accept); });
+    give(publisher, [provider('ownera:dtcc', () => [[item('US0000000001')]])]);
+    expect((await publisher.round())[0]).toMatchObject({ accepted: 0, error: expect.stringMatching(/no longer running: its lease ran out/) });
+  });
+
   it('sends only what is new or changed on the next round', async () => {
     const { ingest, calls } = router();
     const { publisher, later } = publisherOf(ingest);

@@ -92,10 +92,11 @@ export class PgFeedStore implements FeedStore {
   }
 
   async claim(source: string, schedule: FeedSchedule): Promise<FeedClaim> {
+    // Before the client: resolving it may take a connection of its own, and claims run concurrently.
+    const sourceId = await this.sourceId(source);
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      const sourceId = await this.sourceId(source);
       await client.query(`SELECT id FROM ${this.schema}.feed_sources WHERE id = $1 FOR UPDATE`, [sourceId]);
       const state = await this.rounds(client, sourceId);
       const wait = this.wait(state, schedule);
@@ -105,7 +106,7 @@ export class PgFeedStore implements FeedStore {
       }
       const { rows } = await client.query<{ id: string; since: Date | null }>(
         `INSERT INTO ${this.schema}.feed_rounds (source_id, state, lease_until) VALUES ($1, 'running', now() + $2 * interval '1 millisecond')
-         RETURNING id, (SELECT max(started_at) FROM ${this.schema}.feed_rounds WHERE source_id = $1 AND state = 'done') AS since`,
+         RETURNING id, (SELECT max(started_at) FROM ${this.schema}.feed_rounds WHERE source_id = $1 AND state = 'done' AND rejected = 0) AS since`,
         [sourceId, schedule.leaseMs],
       );
       await client.query('COMMIT');
@@ -137,13 +138,14 @@ export class PgFeedStore implements FeedStore {
     const { rows } = await this.pool.query<{ source_id: string }>(
       `UPDATE ${this.schema}.feed_rounds SET state = $2, finished_at = now(), lease_until = NULL,
          listed = $3, changed = $4, accepted = $5, rejected = $6, error = $7
-       WHERE id = $1 AND state = 'running' RETURNING source_id`,
+       WHERE id = $1 AND state = 'running' AND lease_until >= now() RETURNING source_id`,
       [roundId, error ? 'failed' : 'done', counts.listed, counts.changed, counts.accepted, counts.rejected, error ?? null],
     );
     if (!rows[0]) return;
     await this.pool.query(
       `DELETE FROM ${this.schema}.feed_rounds WHERE source_id = $1 AND state <> 'running' AND started_at < now() - $2 * interval '1 millisecond'
-         AND id <> COALESCE((SELECT max(id) FROM ${this.schema}.feed_rounds WHERE source_id = $1 AND state = 'done'), 0)`,
+         AND id <> COALESCE((SELECT max(id) FROM ${this.schema}.feed_rounds WHERE source_id = $1 AND state = 'done'), 0)
+         AND id <> COALESCE((SELECT max(id) FROM ${this.schema}.feed_rounds WHERE source_id = $1 AND state = 'done' AND rejected = 0), 0)`,
       [rows[0].source_id, FEED_ROUND_RETENTION_MS],
     );
   }
@@ -162,15 +164,37 @@ export class PgFeedStore implements FeedStore {
     return rows.map((r) => ({ item: items[Number(r.ord) - 1], ...(r.timestamp !== null ? { lastTimestamp: Number(r.timestamp) } : {}) }));
   }
 
-  async accepted(source: string, items: StampedItem[]): Promise<void> {
+  /**
+   * Fenced by the round: written in one transaction only while the round still
+   * holds its lease, with its row locked, so a process whose lease ran out
+   * cannot overwrite what a newer round kept. A kept timestamp never goes back.
+   */
+  async accepted(source: string, roundId: number, items: StampedItem[]): Promise<void> {
     if (!items.length) return;
-    await this.pool.query(
-      `INSERT INTO ${this.schema}.feed_items (source_id, identifier_type, identifier_value, data_type, data, timestamp, updated_at)
-       SELECT $1, x->>'t', x->>'v', x->>'d', x->'data', (x->>'ts')::bigint, now() FROM jsonb_array_elements($2::jsonb) AS x
-       ON CONFLICT (source_id, identifier_type, identifier_value, data_type)
-       DO UPDATE SET data = EXCLUDED.data, timestamp = EXCLUDED.timestamp, updated_at = now()`,
-      [await this.sourceId(source), JSON.stringify(items.map(({ item, timestamp }) => wire(item, timestamp)))],
-    );
+    const sourceId = await this.sourceId(source);
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const { rowCount } = await client.query(
+        `SELECT 1 FROM ${this.schema}.feed_rounds WHERE id = $1 AND source_id = $2 AND state = 'running' AND lease_until >= now() FOR UPDATE`,
+        [roundId, sourceId],
+      );
+      if (!rowCount) throw new Error(`data feed round ${roundId} is no longer running: its lease ran out`);
+      await client.query(
+        `INSERT INTO ${this.schema}.feed_items (source_id, identifier_type, identifier_value, data_type, data, timestamp, updated_at)
+         SELECT $1, x->>'t', x->>'v', x->>'d', x->'data', (x->>'ts')::bigint, now() FROM jsonb_array_elements($2::jsonb) AS x
+         ON CONFLICT (source_id, identifier_type, identifier_value, data_type)
+         DO UPDATE SET data = EXCLUDED.data, timestamp = EXCLUDED.timestamp, updated_at = now()
+         WHERE ${this.schema}.feed_items.timestamp <= EXCLUDED.timestamp`,
+        [sourceId, JSON.stringify(items.map(({ item, timestamp }) => wire(item, timestamp)))],
+      );
+      await client.query('COMMIT');
+    } catch (e) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw e;
+    } finally {
+      client.release();
+    }
   }
 
   async status(source: string, schedule: FeedSchedule): Promise<FeedSourceStatus> {

@@ -216,7 +216,7 @@ export class FeedPublisher {
         if (result?.status === 'accepted') accepted.push({ item: compared, timestamp: stamped.timestamp });
         else reject(`${describe(stamped.item)}: ${result ? result.reason ?? result.status : 'no result from the router'}`);
       }
-      await this.store.accepted(source, accepted);
+      await this.store.accepted(source, roundId, accepted);
       round.accepted += accepted.length;
     };
 
