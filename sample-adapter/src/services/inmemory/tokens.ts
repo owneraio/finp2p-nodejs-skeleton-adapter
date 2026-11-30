@@ -5,7 +5,7 @@ import {
   Balance, BusinessError, Destination,
   LedgerAssetIdentifier, ReceiptOperation, Source, failedAssetCreation, successfulAssetCreation, successfulReceiptOperation,
   TokenService,
-  Asset, ExecutionContext, AssetNotFoundError, InstructionCapability, failedReceiptOperation,
+  Asset, ContractAddressFormat, ExecutionContext, AssetNotFoundError, InstructionCapability, failedReceiptOperation,
   Signature, SwapLeg, SwapOperation, failedSwapOperation, successfulSwapOperation,
 } from '@owneraio/finp2p-nodejs-skeleton-adapter';
 import { logger, ProofProvider } from '@owneraio/finp2p-nodejs-skeleton-adapter';
@@ -44,10 +44,11 @@ const sampleCapabilities = (): InstructionCapability[] => [
   { instruction: 'INSTRUCTION_SWAP' },
 ];
 
-// the router sends an address back as listed, or in another spelling of the same contract
-const listsContract = (instruction: string, contract: string): boolean =>
+// The router sends an address back as listed, or in another spelling of the same contract, with its
+// format. A contract matches only a listed contract of that format; without a format, the listed one is used.
+const listsContract = (instruction: string, contract: string, format?: ContractAddressFormat): boolean =>
   sampleCapabilities().some((c) => c.instruction === instruction
-    && c.contracts?.some((k) => sameContract(k, { address: contract, addressFormat: k.addressFormat })));
+    && c.contracts?.some((k) => sameContract(k, { address: contract, addressFormat: format ?? k.addressFormat })));
 
 export class TokenServiceImpl extends CommonServiceImpl implements TokenService {
 
@@ -122,7 +123,7 @@ export class TokenServiceImpl extends CommonServiceImpl implements TokenService 
     logger.info(`Transferring ${quantity} of ${asset.assetId} from ${source.finId} to ${destination.finId}`);
 
     // the router sends back the address of a contract the asset lists; anything else is refused
-    if (exCtx?.contract !== undefined && !listsContract(TRANSFER_INSTRUCTION, exCtx.contract)) {
+    if (exCtx?.contract !== undefined && !listsContract(TRANSFER_INSTRUCTION, exCtx.contract, exCtx.contractFormat)) {
       return failedReceiptOperation(1, `contract ${exCtx.contract} is not listed for ${TRANSFER_INSTRUCTION}`);
     }
 
