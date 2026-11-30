@@ -26,5 +26,13 @@ export interface FetchContext {
 export interface DataProvider {
   readonly source: string;
   readonly dataTypes: readonly string[];
+  /**
+   * Paths in an item's data that change on every fetch (a fetch time, a
+   * last-updated stamp) and so say nothing about whether the item changed:
+   * left out of the diff, still sent. JSON Pointer form, where a `*` segment
+   * matches every array element or key at that level: `/fetchedAt`, or
+   * `/quotes/*` with a segment after it for a field inside each quote.
+   */
+  readonly ignoreInDiff?: readonly string[];
   items(context: FetchContext): AsyncIterable<DataItem[]>;
 }

@@ -1,6 +1,6 @@
 import {
   DataItem, DataProvider, FeedPublisher, FeedPublisherOptions, FeedResult, InMemoryFeedStore, IngestRefused,
-  StampedItem, canonicalJson, dueAt, feedPublisherFromEnv, feedSettings, routerIngest, withTimeout,
+  StampedItem, canonicalJson, dueAt, withoutPaths, feedPublisherFromEnv, feedSettings, routerIngest, withTimeout,
 } from '../../src/feed';
 
 const HOUR = 3_600_000;
@@ -373,6 +373,52 @@ describe('the item timestamps and the diff', () => {
     later(HOUR);
     expect((await publisher.round())[0]).toMatchObject({ changed: 0 });
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe('fields that change on every fetch', () => {
+  it('leaves the provider\'s ignoreInDiff paths out of the diff, and still sends them with an item that changed', async () => {
+    const sent: Record<string, unknown>[] = [];
+    const { ingest, calls } = router((_s, items) => { sent.push(...items.map((s) => s.item.data)); return undefined; });
+    const { publisher, store, later } = publisherOf(ingest);
+    let name = 'Bond';
+    let fetches = 0;
+    give(publisher, [{
+      source: 'ownera:dtcc',
+      dataTypes: ['assetHeader'],
+      ignoreInDiff: ['/fetchedAt', '/quotes/*/at'],
+      async *items() {
+        fetches += 1;
+        yield [{ identifier: { identifierType: 'ISIN', identifierValue: 'US0000000001' }, dataType: 'assetHeader', data: { name, fetchedAt: fetches, quotes: [{ px: 1, at: fetches }] } }];
+      },
+    }]);
+    await publisher.round();
+    later(HOUR);
+    expect((await publisher.round())[0]).toMatchObject({ listed: 1, changed: 0 });
+    name = 'Renamed';
+    later(HOUR);
+    expect((await publisher.round())[0]).toMatchObject({ changed: 1, accepted: 1 });
+    expect(calls).toHaveLength(2);
+    expect(sent).toEqual([
+      { name: 'Bond', fetchedAt: 1, quotes: [{ px: 1, at: 1 }] },
+      { name: 'Renamed', fetchedAt: 3, quotes: [{ px: 1, at: 3 }] },
+    ]);
+    expect([...store.items.values()].map((v) => JSON.parse(v.data))).toEqual([{ name: 'Renamed', quotes: [{ px: 1 }] }]);
+  });
+
+  it('refuses an ignoreInDiff path that is not a JSON Pointer', () => {
+    const { ingest } = router();
+    const { publisher } = publisherOf(ingest);
+    expect(() => publisher.use([{ ...provider('ownera:dtcc', () => []), ignoreInDiff: ['fetchedAt'] }])).toThrow(/'fetchedAt' is not a JSON Pointer/);
+  });
+
+  it('removes a path at any depth, through every element or key at a *, and leaves the rest and the input alone', () => {
+    const data = { a: 1, b: { c: 2, d: 3 }, list: [{ x: 1, y: 2 }, { x: 3, y: 4 }], map: { k1: { t: 1, v: 1 }, k2: { t: 2, v: 2 } }, 'sl/ash': 1 };
+    expect(withoutPaths(data, ['/a', '/b/c', '/list/*/y', '/map/*/t', '/sl~1ash', '/missing/deep'])).toEqual({
+      b: { d: 3 }, list: [{ x: 1 }, { x: 3 }], map: { k1: { v: 1 }, k2: { v: 2 } },
+    });
+    expect(data.b).toEqual({ c: 2, d: 3 });
+    expect(withoutPaths(data)).toBe(data);
   });
 });
 

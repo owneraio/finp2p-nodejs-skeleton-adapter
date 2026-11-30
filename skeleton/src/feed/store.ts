@@ -1,4 +1,4 @@
-import { canonicalJson } from './hash';
+import { canonicalJson } from './json';
 import { StampedItem } from './ingest';
 import { DataItem } from './provider';
 
@@ -61,7 +61,7 @@ export interface FeedStore {
   /** Extends the round's lease. Throws when the round is no longer running (its lease ran out and it counted as failed). */
   renew(roundId: number, schedule: FeedSchedule): Promise<void>;
   finish(roundId: number, counts: FeedRoundCounts, error?: string): Promise<void>;
-  /** Of these items, the ones whose data differs from what the router last accepted. */
+  /** Of these items (the very objects passed in), the ones whose data differs from what the router last accepted. */
   changed(source: string, items: DataItem[]): Promise<ChangedItem[]>;
   /** Keeps what the router accepted, as the data the next rounds diff against. */
   accepted(source: string, items: StampedItem[]): Promise<void>;

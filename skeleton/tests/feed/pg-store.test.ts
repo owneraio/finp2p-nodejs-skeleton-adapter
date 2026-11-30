@@ -114,4 +114,17 @@ describe('the data feed\'s state in Postgres', () => {
     expect(fetched).toBe(1);
     expect((await after.status()).sources[0]).toMatchObject({ source: 'g', lastRound: { state: 'done', accepted: 1 } });
   });
+
+  it('keeps an item without its ignoreInDiff paths, and sees no change when only those changed', async () => {
+    let fetchedAt = 1;
+    const provider = { source: 'h', dataTypes: ['assetHeader'], ignoreInDiff: ['/fetchedAt'], async *items() { yield [item('US0000000001', { name: 'Bond', fetchedAt })]; } };
+    const ingest = async (_s: string, items: { item: DataItem }[]) => items.map(({ item: i }) => ({ identifier: i.identifier, dataType: i.dataType, status: 'accepted' as const }));
+    const publisher = new FeedPublisher(ingest, store, silent, { intervalMs: HOUR });
+    (publisher as unknown as { providers: unknown[] }).providers = [provider];
+    await publisher.round();
+    const { rows } = await pool.query(`SELECT data FROM ${SCHEMA}.feed_items i JOIN ${SCHEMA}.feed_sources s ON s.id = i.source_id WHERE s.source = 'h'`);
+    expect(rows).toEqual([{ data: { name: 'Bond' } }]);
+    fetchedAt = 2;
+    expect(await store.changed('h', [item('US0000000001', { name: 'Bond' })])).toEqual([]);
+  });
 });

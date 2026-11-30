@@ -1,4 +1,5 @@
 import { FeedIngest, IngestRefused, StampedItem, withTimeout } from './ingest';
+import { withoutPaths } from './json';
 import { DataItem, DataProvider } from './provider';
 import { FeedSchedule, FeedSourceStatus, FeedStore } from './store';
 
@@ -108,8 +109,8 @@ export class FeedPublisher {
   /**
    * The providers to publish from now on, replacing the ones before. Each
    * source's round runs when the store says it is due; with none, it stops.
-   * Throws on two providers with the same source, or one with no source or
-   * no data types.
+   * Throws on two providers with the same source, one with no source or no
+   * data types, or an `ignoreInDiff` path that is not a JSON Pointer.
    */
   use(providers: DataProvider[]): void {
     const sources = new Set<string>();
@@ -117,6 +118,7 @@ export class FeedPublisher {
       if (!p.source) throw new Error('data feed: a provider has no source');
       if (!p.dataTypes.length) throw new Error(`data feed: provider ${p.source} declares no data types`);
       if (sources.has(p.source)) throw new Error(`data feed: two providers share the source ${p.source}`);
+      withoutPaths({}, p.ignoreInDiff);
       sources.add(p.source);
     }
     this.providers = [...providers];
@@ -174,7 +176,8 @@ export class FeedPublisher {
     const seen = new Set<string>();
     const reasons: string[] = [];
     const duplicates: string[] = [];
-    let pending: StampedItem[] = [];
+    // What is sent, and what is compared and kept: the item without its `ignoreInDiff` paths.
+    let pending: { stamped: StampedItem; compared: DataItem }[] = [];
     const describe = (item: DataItem) => `${item.identifier.identifierType} ${item.identifier.identifierValue} ${item.dataType}`;
     const keyOf = (item: DataItem) => JSON.stringify([item.identifier.identifierType, item.identifier.identifierValue, item.dataType]);
     const reject = (reason: string) => {
@@ -190,19 +193,19 @@ export class FeedPublisher {
       await alive();
       let results;
       try {
-        results = await withTimeout(this.ingest(source, batch), this.ingestTimeoutMs, 'the router');
+        results = await withTimeout(this.ingest(source, batch.map((b) => b.stamped)), this.ingestTimeoutMs, 'the router');
       } catch (e) {
         if (!(e instanceof IngestRefused) || !e.final) throw e;
         // The same batch would be refused again: count it and go on, so it does not hold the batches after it.
         round.rejected += batch.length;
-        if (reasons.length < REASONS_LOGGED) reasons.push(`a batch of ${batch.length} from ${describe(batch[0].item)}: ${e.message}`);
+        if (reasons.length < REASONS_LOGGED) reasons.push(`a batch of ${batch.length} from ${describe(batch[0].stamped.item)}: ${e.message}`);
         return;
       }
       const byKey = new Map(results.map((r) => [JSON.stringify([r.identifier.identifierType, r.identifier.identifierValue, r.dataType]), r]));
       const accepted: StampedItem[] = [];
-      for (const stamped of batch) {
+      for (const { stamped, compared } of batch) {
         const result = byKey.get(keyOf(stamped.item));
-        if (result?.status === 'accepted') accepted.push(stamped);
+        if (result?.status === 'accepted') accepted.push({ item: compared, timestamp: stamped.timestamp });
         else reject(`${describe(stamped.item)}: ${result ? result.reason ?? result.status : 'no result from the router'}`);
       }
       await this.store.accepted(source, accepted);
@@ -225,9 +228,11 @@ export class FeedPublisher {
           seen.add(key);
           candidates.push(item);
         }
-        for (const { item, lastTimestamp } of await this.store.changed(source, candidates)) {
+        const original = new Map<DataItem, DataItem>(candidates.map((item) => [{ ...item, data: withoutPaths(item.data, provider.ignoreInDiff) }, item]));
+        for (const { item: compared, lastTimestamp } of await this.store.changed(source, [...original.keys()])) {
           round.changed += 1;
-          pending.push({ item, timestamp: Math.max(this.now(), lastTimestamp !== undefined ? lastTimestamp + 1 : 0) });
+          const item = original.get(compared)!;
+          pending.push({ stamped: { item, timestamp: Math.max(this.now(), lastTimestamp !== undefined ? lastTimestamp + 1 : 0) }, compared });
           if (pending.length >= this.batchSize) await send();
         }
       }
