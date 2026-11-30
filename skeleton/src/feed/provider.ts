@@ -34,5 +34,12 @@ export interface DataProvider {
    * `/quotes/*` with a segment after it for a field inside each quote.
    */
   readonly ignoreInDiff?: readonly string[];
+  /**
+   * How long after a good round of this source starts the next one does; the
+   * publisher's interval (`DATA_FEED_INTERVAL_SECONDS`) when absent. 60 s or
+   * more. For the adapter to set from its config: a plugin that fixed it
+   * would take the env's control away.
+   */
+  readonly intervalMs?: number;
   items(context: FetchContext): AsyncIterable<DataItem[]>;
 }

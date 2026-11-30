@@ -103,14 +103,20 @@ export class FeedPublisher {
   }
 
   async status(): Promise<FeedStatus> {
-    return { sources: await Promise.all(this.providers.map((p) => this.store.status(p.source, this.schedule))) };
+    return { sources: await Promise.all(this.providers.map((p) => this.store.status(p.source, this.scheduleOf(p)))) };
+  }
+
+  /** The schedule of one source: the publisher's, with the provider's own interval if it has one. */
+  private scheduleOf(provider: DataProvider): FeedSchedule {
+    return provider.intervalMs === undefined ? this.schedule : { ...this.schedule, intervalMs: provider.intervalMs };
   }
 
   /**
    * The providers to publish from now on, replacing the ones before. Each
    * source's round runs when the store says it is due; with none, it stops.
    * Throws on two providers with the same source, one with no source or no
-   * data types, or an `ignoreInDiff` path that is not a JSON Pointer.
+   * data types, an `ignoreInDiff` path that is not a JSON Pointer, or an
+   * interval under 60 s.
    */
   use(providers: DataProvider[]): void {
     const sources = new Set<string>();
@@ -119,12 +125,13 @@ export class FeedPublisher {
       if (!p.dataTypes.length) throw new Error(`data feed: provider ${p.source} declares no data types`);
       if (sources.has(p.source)) throw new Error(`data feed: two providers share the source ${p.source}`);
       withoutPaths({}, p.ignoreInDiff);
+      if (p.intervalMs !== undefined && !(p.intervalMs >= 60_000)) throw new Error(`data feed: provider ${p.source} has an interval under 60 s`);
       sources.add(p.source);
     }
     this.providers = [...providers];
     this.clearTimer();
     if (!providers.length) return;
-    this.logger.info(`data feed: publishing [${[...sources].join(', ')}] to the router every ${Math.round(this.schedule.intervalMs / 1000)}s`);
+    this.logger.info(`data feed: publishing ${providers.map((p) => `${p.source} every ${Math.round(this.scheduleOf(p).intervalMs / 1000)}s`).join(', ')} to the router`);
     // After a round under way, which still reads the providers before these.
     void (this.running ?? Promise.resolve()).then(() => this.tick());
   }
@@ -150,7 +157,7 @@ export class FeedPublisher {
     let wait = this.schedule.retryAfterMs;
     try {
       await this.round();
-      const waits = await Promise.all(this.providers.map((p) => this.store.dueIn(p.source, this.schedule)));
+      const waits = await Promise.all(this.providers.map((p) => this.store.dueIn(p.source, this.scheduleOf(p))));
       if (waits.length) wait = Math.max(1_000, Math.min(...waits));
     } catch (e) {
       this.warn(`data feed: could not read when sources are due, trying again in ${Math.round(wait / 1000)}s: ${e instanceof Error ? e.message : String(e)}`);
@@ -160,13 +167,13 @@ export class FeedPublisher {
     this.timer.unref();
   }
 
+  /** Each due source's round, all at once, so a long one does not hold the others back. */
   private async publishDue(): Promise<FeedRound[]> {
-    const rounds: FeedRound[] = [];
-    for (const provider of [...this.providers]) {
-      const claim = await this.store.claim(provider.source, this.schedule);
-      if (claim.claimed) rounds.push(await this.publish(provider, claim.roundId, claim.since));
-    }
-    return rounds;
+    const rounds = await Promise.all([...this.providers].map(async (provider) => {
+      const claim = await this.store.claim(provider.source, this.scheduleOf(provider));
+      return claim.claimed ? this.publish(provider, claim.roundId, claim.since) : undefined;
+    }));
+    return rounds.filter((r): r is FeedRound => r !== undefined);
   }
 
   private async publish(provider: DataProvider, roundId: number, since: Date | undefined): Promise<FeedRound> {
@@ -184,7 +191,8 @@ export class FeedPublisher {
       round.rejected += 1;
       if (reasons.length < REASONS_LOGGED) reasons.push(reason);
     };
-    const alive = () => this.store.renew(roundId, this.schedule);
+    const schedule = this.scheduleOf(provider);
+    const alive = () => this.store.renew(roundId, schedule);
 
     const send = async () => {
       const batch = pending;
@@ -248,15 +256,15 @@ export class FeedPublisher {
     } catch (e) {
       this.warn(`data feed ${source}: could not record the round's end: ${e instanceof Error ? e.message : String(e)}`);
     }
-    await this.log(round, reasons, duplicates);
+    await this.log(round, schedule, reasons, duplicates);
     return round;
   }
 
-  private async log(round: FeedRound, reasons: string[], duplicates: string[]): Promise<void> {
+  private async log(round: FeedRound, schedule: FeedSchedule, reasons: string[], duplicates: string[]): Promise<void> {
     const summary = `data feed ${round.source}: ${round.listed} listed, ${round.changed} new or changed, ${round.accepted} accepted, ${round.rejected} rejected`;
     if (duplicates.length) this.warn(`data feed ${round.source}: listed more than once in a round, sent once: ${duplicates.join(' | ')}`);
     if (round.error) {
-      const failures = await this.store.status(round.source, this.schedule).then((s) => s.consecutiveFailures, () => 1);
+      const failures = await this.store.status(round.source, schedule).then((s) => s.consecutiveFailures, () => 1);
       const failed = `${summary}; the round ended early and the rest waits for the next: ${round.error}`;
       if (failures >= FAILURES_BEFORE_ERROR) this.logger.error(`${failed} (${failures} rounds in a row)`);
       else this.warn(failed);

@@ -278,6 +278,34 @@ describe('publishing providers\' items to the router', () => {
     expect((await publisher.round())[0]).toMatchObject({ accepted: 0, error: expect.stringMatching(/no longer running: its lease ran out/) });
   });
 
+  it('runs each source on its own interval when its provider has one', async () => {
+    const { ingest } = router();
+    const { publisher, later } = publisherOf(ingest);
+    const fetched: string[] = [];
+    const counting = (source: string, intervalMs?: number): DataProvider => ({
+      source, dataTypes: ['assetHeader'], ...(intervalMs ? { intervalMs } : {}), async *items() { fetched.push(source); yield []; },
+    });
+    give(publisher, [counting('headers'), counting('prices', 15 * MINUTE)]);
+    await publisher.round();
+    for (let i = 0; i < 4; i += 1) { later(15 * MINUTE); await publisher.round(); }
+    expect(fetched.filter((s) => s === 'prices')).toHaveLength(5);
+    expect(fetched.filter((s) => s === 'headers')).toHaveLength(2);
+    expect(() => publisher.use([counting('fast', 59_999)])).toThrow(/interval under 60 s/);
+  });
+
+  it('runs due sources at once, so a slow one does not hold the others back', async () => {
+    const { ingest, calls } = router();
+    const { publisher } = publisherOf(ingest);
+    let release: () => void = () => undefined;
+    const slow: DataProvider = { source: 'slow', dataTypes: ['assetHeader'], async *items() { await new Promise<void>((r) => { release = r; }); yield [item('US0000000001')]; } };
+    give(publisher, [slow, provider('fast', () => [[item('US0000000002')]])]);
+    const pass = publisher.round();
+    for (let i = 0; i < 20 && !calls.length; i += 1) await new Promise((r) => setImmediate(r));
+    expect(calls.map((c) => c.source)).toEqual(['fast']);
+    release();
+    expect((await pass).map((r) => [r.source, r.accepted])).toEqual([['slow', 1], ['fast', 1]]);
+  });
+
   it('runs one pass at a time', async () => {
     const { ingest, calls } = router();
     const { publisher } = publisherOf(ingest);
