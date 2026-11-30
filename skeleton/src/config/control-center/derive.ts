@@ -1,8 +1,10 @@
 // Control Center's manifest and operation handlers, derived from a ConfigurationService:
 //
-//   flow configure: get-values (with inputValues), save-<stepId> per step each followed by its
-//                   actions (with actions and runAction), activate
+//   flow configure: get-values (with inputValues), get-policy-templates (with policyTemplates), save-<stepId>
+//                   per step each followed by its actions (with actions and runAction), activate
 //   get-values     {}         -> { steps: { <stepId>: { values: { <wire id>: value }, secrets: { <wire id>: set | not_set } } } }
+//   get-policy-templates {}   -> { templates: [{ ref, title, description, intent, sides: [{ id, label, standard? }], policy }] }
+//                                with each policy as JSON text, so the schema stays within Control Center's depth
 //   save-<stepId>  { <wire id> } -> { valid, message, details? }
 //   <action ref, '.' as '-'> { <wire id> } -> { done, message, details? }
 //   activate       {}         -> { version, appliedAt }
@@ -12,7 +14,7 @@
 // schema.ts, status.ts), so its bounds are mirrored here and checked at registration.
 import { scrub } from '../scrub';
 import {
-  ConfigSummaryItem, ConfigurationAction, ConfigurationInput, ConfigurationService, ConfigState, StepCheck,
+  ConfigSummaryItem, ConfigurationAction, ConfigurationInput, ConfigurationService, ConfigState, PolicyTemplate, StepCheck,
 } from '../service';
 import { isSafePattern } from './pattern-safety';
 import {
@@ -29,6 +31,7 @@ export interface ControlCenterIdentity {
 
 const STATUS_OPERATION = 'get-status';
 const VALUES_OPERATION = 'get-values';
+const TEMPLATES_OPERATION = 'get-policy-templates';
 const ACTIVATE_OPERATION = 'activate';
 const saveOperation = (stepId: string): string => `save-${stepId}`;
 const actionOperation = (ref: string): string => ref.replace(/\./g, '-');
@@ -44,11 +47,16 @@ const VALUE_MAX = 128;
 const STATUS_DETAILS_MAX = 8;
 const CHECK_DETAILS_MAX = 32;
 const BODY_CAP = 64 * 1024;
+const TITLE_MAX = 64;
+const DESCRIPTION_MAX = 512;
+const NAME_MAX = 64;
 
 // Control Center's bounds
 const MAX_FLOW_OPERATIONS = 32;
 const MAX_INPUTS = 32;
 const MAX_NETWORKS = 50;
+const MAX_ITEMS = 200;
+const MAX_RESPONSE_BYTES = 1024 * 1024;
 const MAX_PATTERN_LENGTH = 256;
 const MAX_ANNOTATION_LENGTH = 256;
 const TIMEOUT_RANGE = [100, 30_000];
@@ -56,6 +64,7 @@ const VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$/;
 
 const STEP_ID = /^[a-z0-9][a-z0-9-]{0,58}$/;
 const INPUT_ID = /^[A-Za-z0-9._-]{1,64}$/;
+const TEMPLATE_REF = /^[a-z0-9][a-z0-9.-]{0,63}$/;
 
 /** Control Center's refusal pointers allow no dot, so it sees input ids with every '.' as '_'. */
 export const wireId = (inputId: string): string => inputId.replace(/\./g, '_');
@@ -220,8 +229,32 @@ export function statusDetails(summary: ConfigSummaryItem[], error: string | unde
   return details;
 }
 
+type TemplateAnswer = Omit<PolicyTemplate, 'policy'> & { policy: string };
+
+/** A template as get-policy-templates answers it, its policy as JSON text; throws on what the answer's schema refuses. */
+function templateAnswer({ ref, title, description, intent, sides, policy }: PolicyTemplate): TemplateAnswer {
+  if (typeof ref !== 'string' || !TEMPLATE_REF.test(ref)) throw new Error(`policy template ${ref}: a ref of lowercase letters, digits, dots and dashes, 64 at most`);
+  const at = `policy template ${ref}`;
+  if (!text(title, TITLE_MAX)) throw new Error(`${at}: a title of 1 to ${TITLE_MAX} characters`);
+  if (!text(description, DESCRIPTION_MAX)) throw new Error(`${at}: a description of 1 to ${DESCRIPTION_MAX} characters`);
+  if (!text(intent, NAME_MAX)) throw new Error(`${at}: an intent of 1 to ${NAME_MAX} characters`);
+  if (!Array.isArray(sides) || !sides.length || sides.length > MAX_ITEMS) throw new Error(`${at}: 1 to ${MAX_ITEMS} sides`);
+  for (const side of sides) {
+    if (typeof side.id !== 'string' || !ID_PATTERN.test(side.id)) throw new Error(`${at}: side ${side.id}: lowercase letters, digits and dashes`);
+    if (!text(side.label, LABEL_MAX)) throw new Error(`${at}: side ${side.id}: a label of 1 to ${LABEL_MAX} characters`);
+    if (side.standard !== undefined && !text(side.standard, NAME_MAX)) throw new Error(`${at}: side ${side.id}: a standard of 1 to ${NAME_MAX} characters`);
+  }
+  if (new Set(sides.map((s) => s.id)).size !== sides.length) throw new Error(`${at}: a side declared twice`);
+  const json = Array.isArray(policy?.instructions) && policy.instructions.length ? JSON.stringify(policy) : '';
+  if (!json) throw new Error(`${at}: a policy with instructions`);
+  if (json.length > STRING_MAX) throw new Error(`${at}: a policy of ${STRING_MAX} characters at most as JSON`);
+  return {
+    ref, title, description, intent, sides: sides.map((s) => ({ id: s.id, label: s.label, ...(s.standard !== undefined ? { standard: s.standard } : {}) })), policy: json,
+  };
+}
+
 /**
- * The manifest and its handlers. Steps and networks are read once, here; anything Control Center
+ * The manifest and its handlers. Steps, networks and policy templates are read once, here; anything Control Center
  * would refuse throws, except a format.pattern, which is left to the adapter's saveStep.
  */
 export function deriveControlCenter(service: ConfigurationService, identity: ControlCenterIdentity): {
@@ -241,11 +274,14 @@ export function deriveControlCenter(service: ConfigurationService, identity: Con
   const withValues = typeof service.inputValues === 'function';
   const actions: ConfigurationAction[] = service.actions?.() ?? [];
   if (actions.length && !service.runAction) throw new Error('configuration: actions without runAction');
+  const templates = (service.policyTemplates?.() ?? []).map(templateAnswer);
+  if (templates.length > MAX_ITEMS) throw new Error(`configuration: ${MAX_ITEMS} policy templates at most`);
+  if (new Set(templates.map((t) => t.ref)).size !== templates.length) throw new Error('configuration: a policy template declared twice');
   if (new Set(steps.map((s) => s.id)).size !== steps.length) throw new Error('configuration: a step declared twice');
   for (const step of steps) {
     if (!STEP_ID.test(step.id)) throw new Error(`configuration step ${step.id}: lowercase letters, digits and dashes, 59 at most`);
   }
-  const flowLength = steps.length + actions.length + 1 + (withValues ? 1 : 0);
+  const flowLength = steps.length + actions.length + 1 + (withValues ? 1 : 0) + (templates.length ? 1 : 0);
   if (flowLength > MAX_FLOW_OPERATIONS) throw new Error(`configuration: ${flowLength} Control Center operations in one flow, ${MAX_FLOW_OPERATIONS} at most`);
   const actionOps = new Set<string>();
   for (const action of actions) {
@@ -322,6 +358,27 @@ export function deriveControlCenter(service: ConfigurationService, identity: Con
     };
   }
 
+  // 6 deep, Control Center's deepest: the root, templates, a template, sides, a side, its id
+  if (templates.length) {
+    const side = object({
+      id: { type: 'string', maxLength: 64, pattern: ID_PATTERN.source },
+      label: { type: 'string', minLength: 1, maxLength: LABEL_MAX },
+      standard: { type: 'string', minLength: 1, maxLength: NAME_MAX },
+    }, ['id', 'label']);
+    const template = object({
+      ref: { type: 'string', maxLength: 64, pattern: TEMPLATE_REF.source },
+      title: { type: 'string', minLength: 1, maxLength: TITLE_MAX },
+      description: { type: 'string', minLength: 1, maxLength: DESCRIPTION_MAX },
+      intent: { type: 'string', minLength: 1, maxLength: NAME_MAX },
+      sides: { type: 'array', maxItems: Math.max(...templates.map((t) => t.sides.length)), items: side },
+      policy: { type: 'string', minLength: 1, maxLength: STRING_MAX },
+    }, ['ref', 'title', 'description', 'intent', 'sides', 'policy']);
+    specs[TEMPLATES_OPERATION] = spec(noInput, object({ templates: { type: 'array', maxItems: templates.length, items: template } }, ['templates']), MAX_RESPONSE_BYTES);
+    const answer = { templates };
+    if (Buffer.byteLength(JSON.stringify({ output: answer }), 'utf8') > MAX_RESPONSE_BYTES) throw new Error(`configuration: policy templates over ${MAX_RESPONSE_BYTES} bytes`);
+    operations[TEMPLATES_OPERATION] = async () => answer;
+  }
+
   specs[ACTIVATE_OPERATION] = spec(noInput, object({ version: { type: 'integer' }, appliedAt: { type: 'string', maxLength: 64 } }, ['version', 'appliedAt']), 1024);
   operations[ACTIVATE_OPERATION] = async () => {
     const outcome = await service.apply();
@@ -330,7 +387,7 @@ export function deriveControlCenter(service: ConfigurationService, identity: Con
     throw refuse('CONFIG_INCOMPLETE', { status: 409 });
   };
 
-  // networks carry no details: they would nest past the schema depth of 5 Control Center compiles
+  // networks carry no details: the service has none per network
   const state: ControlCenterSchema = { type: 'string', enum: Object.values(STATE), maxLength: 32 };
   specs[STATUS_OPERATION] = spec(noInput, object({
     integration: object({
@@ -368,6 +425,7 @@ export function deriveControlCenter(service: ConfigurationService, identity: Con
         scope: 'integration',
         operations: [
           ...(withValues ? [VALUES_OPERATION] : []),
+          ...(templates.length ? [TEMPLATES_OPERATION] : []),
           ...steps.flatMap((st) => [saveOperation(st.id), ...actions.filter((a) => a.step === st.id).map((a) => actionOperation(a.ref))]),
           ACTIVATE_OPERATION,
         ],

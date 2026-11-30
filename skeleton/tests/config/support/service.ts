@@ -1,7 +1,8 @@
 // An in-memory ConfigurationService, the way an adapter's engine would answer. Generic on purpose:
 // one custody step and one tuning step, nothing named after a real integration.
 import {
-  ConfigActionOutcome, ConfigApplyOutcome, ConfigAppliedVersion, ConfigurationAction, ConfigCheckRun, ConfigStatus, ConfigSummaryItem, ConfigurationService, ConfigurationStep, StepCheck, StepSaveResult,
+  ConfigActionOutcome, ConfigApplyOutcome, ConfigAppliedVersion, ConfigurationAction, ConfigCheckRun, ConfigStatus, ConfigSummaryItem, ConfigurationService, ConfigurationStep,
+  PolicyTemplate, StepCheck, StepSaveResult,
 } from '../../../src/config';
 
 export const SECRET = 'sk_live_0123456789';
@@ -27,6 +28,19 @@ export const STEPS: ConfigurationStep[] = [
     ],
   },
 ];
+
+/** A move as a single Move, on a source side and a destination side; offered only by a service given policyTemplates. */
+export const TEMPLATES: PolicyTemplate[] = [{
+  ref: 'custody.single-move',
+  title: 'Single move',
+  description: 'A move as one Move instruction, with no settlement.',
+  intent: 'moveIntent',
+  sides: [{ id: 'source', label: 'Source asset', standard: 'ERC20' }, { id: 'destination', label: 'Destination asset' }],
+  policy: {
+    instructions: [{ instruction: 'Move', sequence: 1, onSuccess: { type: 'status', status: 'completed' }, onFailure: { type: 'status', status: 'failed' } }],
+    settlementStrategy: ['NOSETTLEMENT'],
+  },
+}];
 
 export class MemoryConfigurationService implements ConfigurationService {
   values: Record<string, string> = {};

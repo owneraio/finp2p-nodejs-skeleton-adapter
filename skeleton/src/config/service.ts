@@ -80,6 +80,26 @@ export interface ConfigurationAction {
   inputs: ConfigurationInput[];
 }
 
+/**
+ * A router policy the adapter needs and an operator creates, offered by Control Center: the policy without what
+ * the operator's create picks, its policyId, its priority (unique per intent) and its assetMatchingCriteria.
+ * Structurally generic-token-standard's PolicyTemplate, which the skeleton does not depend on.
+ */
+export interface PolicyTemplate {
+  /** Stable, `<integration id>.<name>` (`dtcc.classic-move`): lowercase letters, digits, `.` and `-`, 64 at most. */
+  ref: string;
+  /** 64 characters at most. */
+  title: string;
+  /** 512 characters at most. */
+  description: string;
+  /** The router intent (`moveIntent`), 64 characters at most. */
+  intent: string;
+  /** 1 policy per side, each matching the asset chosen for it. An id is lowercase letters, digits and dashes. */
+  sides: { id: string; label: string; standard?: string }[];
+  /** All but policyId, priority and assetMatchingCriteria; Control Center gets it as JSON text, 4096 characters at most. */
+  policy: { instructions: Record<string, unknown>[]; settlementStrategy?: string[] };
+}
+
 export type StepCheck =
   | { ref: string; status: 'valid' | 'invalid'; message: string; details?: { label: string; value: string }[] }
   | { ref: string; status: 'missing'; missing: string[] };
@@ -121,4 +141,6 @@ export interface ConfigurationService {
   actions?(): ConfigurationAction[];
   /** Stored values by step and input id, a secret only as `{ sealed: true }`. Without it there is no get-values. */
   inputValues?(): Promise<Record<string, Record<string, string | { sealed: true }>>>;
+  /** The policies Control Center offers to create. Read once, at registration. Without any there is no get-policy-templates. */
+  policyTemplates?(): PolicyTemplate[];
 }
