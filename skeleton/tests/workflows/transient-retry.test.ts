@@ -4,6 +4,7 @@ import {
   OperationStatus,
   TransientError,
   isTransient,
+  StepBusyError,
   successfulReceiptOperation,
 } from '../../src/models';
 import { setTimeout as setTimeoutPromise } from 'node:timers/promises';
@@ -58,6 +59,7 @@ describe('isTransient', () => {
     expect(isTransient({ transient: 'yes' })).toBe(false);
     expect(isTransient(Object.assign(new Error('wrapped'), { cause: new TransientError('down') }))).toBe(false);
     expect(isTransient(null)).toBe(false);
+    expect(isTransient(new StepBusyError('held elsewhere', 100))).toBe(true);
     expect(new TransientError('down', { cause: 'econnrefused' }).cause).toBe('econnrefused');
   });
 });
@@ -182,6 +184,65 @@ describe('proxied transient failure', () => {
     const stale = await waitForStatus(storage, 'stale', 'failed');
     expect(calls.get('idem-stale')).toBe(1);
     expect(stale.outputs.error.code).toBe(7312);
+  });
+
+  test("sub_status is 'retrying' while a retry waits and cleared on completion; operationStatus stays pending", async () => {
+    let up = false;
+    let calls = 0;
+    const service = {
+      async hold(_key: string): Promise<OperationStatus> {
+        calls++;
+        if (!up) throw new TransientError(`REL unreachable #${calls}`);
+        return successfulReceiptOperation(receipt('hold-s'));
+      },
+      async transfer(_key: string): Promise<OperationStatus> {
+        return new Promise(() => {}); // still running its first attempt
+      },
+      async operationStatus(_cid: string): Promise<any> {},
+    };
+    const proxy = fast()(() => Promise.resolve(), storage, finP2PClient, service, 'hold', 'transfer');
+
+    const running: any = await proxy.transfer('idem-r');
+    const pending: any = await proxy.hold('idem-s');
+    const cid = pending.correlationId;
+    let row: any;
+    for (let i = 0; i < 100 && row?.sub_status !== 'retrying'; i++) {
+      await setTimeoutPromise(20);
+      row = await storage.getOperationByCid(cid);
+    }
+    expect(row.status).toBe('in_progress');
+    expect(row.sub_status).toBe('retrying');
+    expect((await proxy.operationStatus(cid)).type).toBe('pending');
+    const other = await storage.getOperationByCid(running.correlationId);
+    expect(other!.status).toBe('in_progress');
+    expect(other!.sub_status).toBeNull();
+
+    up = true;
+    const done = await waitForStatus(storage, cid, 'succeeded');
+    expect(done.sub_status).toBeNull();
+  });
+
+  test('a run out of retries clears sub_status too', async () => {
+    const service = { async hold(_key: string): Promise<OperationStatus> { throw new TransientError('down'); } };
+    const proxy = fast(200)(() => Promise.resolve(), storage, finP2PClient, service, 'hold');
+    const failed = await waitForStatus(storage, ((await proxy.hold('idem-x')) as any).correlationId, 'failed');
+    expect(failed.outputs.error.code).toBe(7312);
+    expect(failed.sub_status).toBeNull();
+  });
+
+  test('waits at least retryAfterMs, e.g. a step held elsewhere until its claim ages out', async () => {
+    const at: number[] = [];
+    const service = {
+      async hold(_key: string): Promise<OperationStatus> {
+        at.push(Date.now());
+        if (at.length === 1) throw new StepBusyError('held by another process', 500);
+        return successfulReceiptOperation(receipt('hold-b'));
+      },
+    };
+    const proxy = fast()(() => Promise.resolve(), storage, finP2PClient, service, 'hold');
+    await waitForStatus(storage, ((await proxy.hold('idem-b')) as any).correlationId, 'succeeded');
+    expect(at).toHaveLength(2);
+    expect(at[1] - at[0]).toBeGreaterThanOrEqual(480); // backoff alone would be ~20 ms
   });
 
   test('a business error or a plain error is final at once', async () => {
