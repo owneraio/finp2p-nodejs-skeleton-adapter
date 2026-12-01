@@ -82,8 +82,9 @@ export interface ConfigurationAction {
 
 /**
  * A router policy the adapter needs and an operator creates, offered by Control Center: the policy without what
- * the operator's create picks, its policyId, its priority (unique per intent) and its assetMatchingCriteria.
- * Structurally generic-token-standard's PolicyTemplate, which the skeleton does not depend on.
+ * Control Center's create adds, its policyId, its priority (unique per intent) and its assetMatchingCriteria, which
+ * matches every asset on the adapter's ledger. Structurally generic-token-standard's PolicyTemplate, which the
+ * skeleton does not depend on.
  */
 export interface PolicyTemplate {
   /** Stable, `<integration id>.<name>` (`dtcc.classic-move`): lowercase letters, digits, `.` and `-`, 64 at most. */
@@ -94,8 +95,6 @@ export interface PolicyTemplate {
   description: string;
   /** The router intent (`moveIntent`), 64 characters at most. */
   intent: string;
-  /** 1 policy per side, each matching the asset chosen for it. An id is lowercase letters, digits and dashes. */
-  sides: { id: string; label: string; standard?: string }[];
   /** All but policyId, priority and assetMatchingCriteria; Control Center gets it as JSON text, 4096 characters at most. */
   policy: { instructions: Record<string, unknown>[]; settlementStrategy?: string[] };
 }

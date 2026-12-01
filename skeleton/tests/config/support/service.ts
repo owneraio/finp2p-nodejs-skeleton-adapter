@@ -29,13 +29,12 @@ export const STEPS: ConfigurationStep[] = [
   },
 ];
 
-/** A move as a single Move, on a source side and a destination side; offered only by a service given policyTemplates. */
+/** A move as a single Move, on every asset of the adapter's ledger; offered only by a service given policyTemplates. */
 export const TEMPLATES: PolicyTemplate[] = [{
   ref: 'custody.single-move',
   title: 'Single move',
   description: 'A move as one Move instruction, with no settlement.',
   intent: 'moveIntent',
-  sides: [{ id: 'source', label: 'Source asset', standard: 'ERC20' }, { id: 'destination', label: 'Destination asset' }],
   policy: {
     instructions: [{ instruction: 'Move', sequence: 1, onSuccess: { type: 'status', status: 'completed' }, onFailure: { type: 'status', status: 'failed' } }],
     settlementStrategy: ['NOSETTLEMENT'],

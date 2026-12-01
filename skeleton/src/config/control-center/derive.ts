@@ -3,8 +3,8 @@
 //   flow configure: get-values (with inputValues), get-policy-templates (with policyTemplates), save-<stepId>
 //                   per step each followed by its actions (with actions and runAction), activate
 //   get-values     {}         -> { steps: { <stepId>: { values: { <wire id>: value }, secrets: { <wire id>: set | not_set } } } }
-//   get-policy-templates {}   -> { templates: [{ ref, title, description, intent, sides: [{ id, label, standard? }], policy }] }
-//                                with each policy as JSON text, so the schema stays within Control Center's depth
+//   get-policy-templates {}   -> { templates: [{ ref, title, description, intent, policy }] }, each policy as JSON text
+//                                and matching every asset on the adapter's ledger once created
 //   save-<stepId>  { <wire id> } -> { valid, message, details? }
 //   <action ref, '.' as '-'> { <wire id> } -> { done, message, details? }
 //   activate       {}         -> { version, appliedAt }
@@ -232,25 +232,16 @@ export function statusDetails(summary: ConfigSummaryItem[], error: string | unde
 type TemplateAnswer = Omit<PolicyTemplate, 'policy'> & { policy: string };
 
 /** A template as get-policy-templates answers it, its policy as JSON text; throws on what the answer's schema refuses. */
-function templateAnswer({ ref, title, description, intent, sides, policy }: PolicyTemplate): TemplateAnswer {
+function templateAnswer({ ref, title, description, intent, policy }: PolicyTemplate): TemplateAnswer {
   if (typeof ref !== 'string' || !TEMPLATE_REF.test(ref)) throw new Error(`policy template ${ref}: a ref of lowercase letters, digits, dots and dashes, 64 at most`);
   const at = `policy template ${ref}`;
   if (!text(title, TITLE_MAX)) throw new Error(`${at}: a title of 1 to ${TITLE_MAX} characters`);
   if (!text(description, DESCRIPTION_MAX)) throw new Error(`${at}: a description of 1 to ${DESCRIPTION_MAX} characters`);
   if (!text(intent, NAME_MAX)) throw new Error(`${at}: an intent of 1 to ${NAME_MAX} characters`);
-  if (!Array.isArray(sides) || !sides.length || sides.length > MAX_ITEMS) throw new Error(`${at}: 1 to ${MAX_ITEMS} sides`);
-  for (const side of sides) {
-    if (typeof side.id !== 'string' || !ID_PATTERN.test(side.id)) throw new Error(`${at}: side ${side.id}: lowercase letters, digits and dashes`);
-    if (!text(side.label, LABEL_MAX)) throw new Error(`${at}: side ${side.id}: a label of 1 to ${LABEL_MAX} characters`);
-    if (side.standard !== undefined && !text(side.standard, NAME_MAX)) throw new Error(`${at}: side ${side.id}: a standard of 1 to ${NAME_MAX} characters`);
-  }
-  if (new Set(sides.map((s) => s.id)).size !== sides.length) throw new Error(`${at}: a side declared twice`);
   const json = Array.isArray(policy?.instructions) && policy.instructions.length ? JSON.stringify(policy) : '';
   if (!json) throw new Error(`${at}: a policy with instructions`);
   if (json.length > STRING_MAX) throw new Error(`${at}: a policy of ${STRING_MAX} characters at most as JSON`);
-  return {
-    ref, title, description, intent, sides: sides.map((s) => ({ id: s.id, label: s.label, ...(s.standard !== undefined ? { standard: s.standard } : {}) })), policy: json,
-  };
+  return { ref, title, description, intent, policy: json };
 }
 
 /**
@@ -358,21 +349,15 @@ export function deriveControlCenter(service: ConfigurationService, identity: Con
     };
   }
 
-  // 6 deep, Control Center's deepest: the root, templates, a template, sides, a side, its id
+  // the root, templates, a template, its fields: within Control Center's depth
   if (templates.length) {
-    const side = object({
-      id: { type: 'string', maxLength: 64, pattern: ID_PATTERN.source },
-      label: { type: 'string', minLength: 1, maxLength: LABEL_MAX },
-      standard: { type: 'string', minLength: 1, maxLength: NAME_MAX },
-    }, ['id', 'label']);
     const template = object({
       ref: { type: 'string', maxLength: 64, pattern: TEMPLATE_REF.source },
       title: { type: 'string', minLength: 1, maxLength: TITLE_MAX },
       description: { type: 'string', minLength: 1, maxLength: DESCRIPTION_MAX },
       intent: { type: 'string', minLength: 1, maxLength: NAME_MAX },
-      sides: { type: 'array', maxItems: Math.max(...templates.map((t) => t.sides.length)), items: side },
       policy: { type: 'string', minLength: 1, maxLength: STRING_MAX },
-    }, ['ref', 'title', 'description', 'intent', 'sides', 'policy']);
+    }, ['ref', 'title', 'description', 'intent', 'policy']);
     specs[TEMPLATES_OPERATION] = spec(noInput, object({ templates: { type: 'array', maxItems: templates.length, items: template } }, ['templates']), MAX_RESPONSE_BYTES);
     const answer = { templates };
     if (Buffer.byteLength(JSON.stringify({ output: answer }), 'utf8') > MAX_RESPONSE_BYTES) throw new Error(`configuration: policy templates over ${MAX_RESPONSE_BYTES} bytes`);

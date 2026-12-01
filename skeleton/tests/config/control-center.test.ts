@@ -163,31 +163,16 @@ describe('Control Center manifest, derived from the service', () => {
     expect(templates.items).toEqual({
       type: 'object',
       additionalProperties: false,
-      required: ['ref', 'title', 'description', 'intent', 'sides', 'policy'],
+      required: ['ref', 'title', 'description', 'intent', 'policy'],
       properties: {
         ref: { type: 'string', maxLength: 64, pattern: '^[a-z0-9][a-z0-9.-]{0,63}$' },
         title: { type: 'string', minLength: 1, maxLength: 64 },
         description: { type: 'string', minLength: 1, maxLength: 512 },
         intent: { type: 'string', minLength: 1, maxLength: 64 },
-        sides: {
-          type: 'array',
-          maxItems: 2,
-          items: {
-            type: 'object',
-            additionalProperties: false,
-            required: ['id', 'label'],
-            properties: {
-              id: { type: 'string', maxLength: 64, pattern: '^[a-z0-9][a-z0-9-]{0,63}$' },
-              label: { type: 'string', minLength: 1, maxLength: 64 },
-              standard: { type: 'string', minLength: 1, maxLength: 64 },
-            },
-          },
-        },
         policy: { type: 'string', minLength: 1, maxLength: 4096 },
       },
     });
-    const patterns = [templates.items!.properties!.ref.pattern!, templates.items!.properties!.sides.items!.properties!.id.pattern!];
-    for (const pattern of patterns) expect(isSafePattern(pattern)).toBe(true);
+    expect(isSafePattern(templates.items!.properties!.ref.pattern!)).toBe(true);
   });
 });
 
@@ -321,11 +306,6 @@ describe('Control Center derivation refuses what the manifest cannot carry', () 
     ['no title', [{ ...template, title: '' }], 'a title of 1 to 64 characters'],
     ['a description longer than 512', [{ ...template, description: 'd'.repeat(513) }], 'a description of 1 to 512 characters'],
     ['no intent', [{ ...template, intent: '' }], 'an intent of 1 to 64 characters'],
-    ['no side', [{ ...template, sides: [] }], '1 to 200 sides'],
-    ['a side id with a dot', [{ ...template, sides: [{ id: 'a.b', label: 'A' }] }], 'side a.b: lowercase letters, digits and dashes'],
-    ['a side with no label', [{ ...template, sides: [{ id: 'a', label: '' }] }], 'side a: a label of 1 to 64 characters'],
-    ['a standard longer than 64', [{ ...template, sides: [{ id: 'a', label: 'A', standard: 's'.repeat(65) }] }], 'side a: a standard of 1 to 64 characters'],
-    ['a side declared twice', [{ ...template, sides: [{ id: 'a', label: 'A' }, { id: 'a', label: 'B' }] }], 'a side declared twice'],
     ['a policy with no instructions', [{ ...template, policy: { instructions: [] } }], 'a policy with instructions'],
     ['a policy longer than a Control Center string', [{ ...template, policy: { instructions: [{ note: 'n'.repeat(4096) }] } }], 'a policy of 4096 characters at most as JSON'],
     ['more than 200 templates', Array.from({ length: 201 }, (_, i) => ({ ...template, ref: `t${i}` })), '200 policy templates at most'],
@@ -649,7 +629,6 @@ describe('Control Center routes', () => {
       expect(res.status).toBe(200);
       const { policy, ...declared } = TEMPLATES[0];
       expect(res.body).toEqual({ output: { templates: [{ ...declared, policy: JSON.stringify(policy) }] } });
-      expect(res.body.output.templates[0].sides[1]).not.toHaveProperty('standard');
       expect(JSON.parse(res.body.output.templates[0].policy)).toEqual(policy);
       expect((await read()).status).toBe(200);
       expect(reads).toBe(1);
