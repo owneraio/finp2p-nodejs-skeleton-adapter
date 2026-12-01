@@ -13,6 +13,9 @@ export interface Operation {
   status: 'in_progress' | 'succeeded' | 'failed';
   inputs: any;
   outputs: any;
+  /** Detail under `status`: 'retrying' while an in_progress operation waits to run
+   *  again after a transient failure; null otherwise. */
+  sub_status?: 'retrying' | null;
 }
 
 const cloneExcept = (obj: any, key: string): any => {
@@ -114,6 +117,17 @@ export class WorkflowStorage {
     ];
   }
 
+  /** Mark an in_progress operation as retrying after a transient failure. Writes only
+   *  on the first one. */
+  async markRetrying(cid: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE ${this.schema}.operations
+      SET sub_status = 'retrying', updated_at = NOW()
+      WHERE cid = $1 AND status = 'in_progress' AND sub_status IS NULL;`,
+      [cid],
+    );
+  }
+
   async completeOperation(
     cid: string,
     status: Operation['status'],
@@ -121,7 +135,7 @@ export class WorkflowStorage {
   ): Promise<Operation> {
     const result = await this.pool.query(
       `UPDATE ${this.schema}.operations
-      SET status = $1, outputs = $2, updated_at = NOW()
+      SET status = $1, outputs = $2, sub_status = NULL, updated_at = NOW()
       WHERE cid = $3
       RETURNING *;`,
       [

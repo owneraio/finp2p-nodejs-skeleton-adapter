@@ -23,7 +23,11 @@ import {
   OperationMetadata,
   withMoveDestinationAsset,
   Asset,
+  BusinessError,
+  ErrorCodes,
+  isTransient,
 } from '../models';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { Operation as StorageOperation, WorkflowStorage, generateCid } from './storage';
 import { operationStatusToAPI } from '../routes/mapping';
 import { FinP2PClient } from '@owneraio/finp2p-client';
@@ -213,22 +217,113 @@ function nameMoveDestination(methodName: string, args: any[], outputs: Operation
   return withMoveDestinationAsset(outputs, destinationAsset as Asset);
 }
 
+/** How a proxied operation retries a transient failure (see `TransientError`). */
+export interface TransientRetryOptions {
+  /** Retries stop this long after the operation was first recorded (its created_at),
+   *  so a restart does not reset the budget. Default 10 minutes. */
+  deadlineMs?: number;
+  /** First wait between attempts, doubled each time. Default 1 s. */
+  initialDelayMs?: number;
+  /** Longest wait between attempts. Default 60 s. */
+  maxDelayMs?: number;
+}
+
+export interface ServiceProxyOptions {
+  transientRetry?: TransientRetryOptions;
+}
+
+export const DEFAULT_TRANSIENT_DEADLINE_MS = 10 * 60_000;
+const DEFAULT_TRANSIENT_INITIAL_DELAY_MS = 1_000;
+const DEFAULT_TRANSIENT_MAX_DELAY_MS = 60_000;
+/** Each wait is spread by this fraction either way, so operations that failed together
+ *  don't all hit a recovering ledger at the same moment. */
+const JITTER = 0.2;
+
+/** `ms` spread uniformly by ±20%. */
+export const jittered = (ms: number, random: () => number = Math.random): number => ms * (1 - JITTER + 2 * JITTER * random());
+
+type TransientRetry = Required<TransientRetryOptions>;
+
+const transientRetryOf = (options: TransientRetryOptions = {}): TransientRetry => ({
+  deadlineMs: options.deadlineMs ?? DEFAULT_TRANSIENT_DEADLINE_MS,
+  initialDelayMs: options.initialDelayMs ?? DEFAULT_TRANSIENT_INITIAL_DELAY_MS,
+  maxDelayMs: options.maxDelayMs ?? DEFAULT_TRANSIENT_MAX_DELAY_MS,
+});
+
+/** The shortest wait a transient error asks for (`retryAfterMs`), e.g. a step held by
+ *  another process until its claim ages out, or a 429's Retry-After. */
+const retryAfterOf = (error: unknown): number => {
+  const ms = Number((error as { retryAfterMs?: unknown } | null)?.retryAfterMs);
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+};
+
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error)) || String(error);
+
+/**
+ * Run the method until it gives an answer, then finalize it (persist + callback).
+ *
+ * A transient throw (`isTransient`) means nothing reached the ledger, so the operation
+ * stays in_progress with sub_status 'retrying', and the same (method, inputs) runs again
+ * with jittered backoff, each failure logged at warning. Past the
+ * deadline, counted from the row's created_at, it fails with
+ * `ErrorCodes.LedgerOperatorActionRequired` and the last message. A `BusinessError`
+ * fails at once with its own code; any other throw fails at once with code 1.
+ */
+/** Best effort: a failed write is logged and the retry goes on. Storage without
+ *  `markRetrying` (a test double) is skipped. */
+async function markRetrying(storage: WorkflowStorage, cid: string): Promise<void> {
+  if (typeof storage.markRetrying !== 'function') return;
+  try {
+    await storage.markRetrying(cid);
+  } catch (err) {
+    logger.warning('Failed to mark operation as retrying', { cid, ...describeError(err) });
+  }
+}
+
 async function executeAndFinalize(
   method: Function,
   args: any[],
   methodName: string,
   cid: string,
+  createdAt: Date | undefined,
   opMetadata: OperationMetadata | undefined,
   storage: WorkflowStorage,
   finP2PClient: FinP2PClient | undefined,
+  retry: TransientRetry,
 ): Promise<void> {
-  try {
-    const outputs: OperationStatus = await method(...args);
-    await finalize(storage, finP2PClient, cid, dbStatus(outputs), nameMoveDestination(methodName, args, outputs));
-  } catch (error: any) {
-    logger.error('Operation failed', { method: methodName, cid, ...describeError(error) });
-    const wrp = wrappedResponse(methodName, opMetadata, [cid, 1, String(error)]);
-    await finalize(storage, finP2PClient, cid, 'failed', wrp);
+  const deadline = (createdAt instanceof Date ? createdAt.getTime() : Date.now()) + retry.deadlineMs;
+  let delay = retry.initialDelayMs;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const outputs: OperationStatus = await method(...args);
+      await finalize(storage, finP2PClient, cid, dbStatus(outputs), nameMoveDestination(methodName, args, outputs));
+      return;
+    } catch (error: any) {
+      if (isTransient(error)) {
+        const left = deadline - Date.now();
+        if (left > 0) {
+          const wait = Math.max(0, Math.min(Math.max(jittered(delay), retryAfterOf(error)), left));
+          logger.warning('Operation failed transiently, retrying', {
+            method: methodName, cid, attempt, retryInMs: Math.round(wait), reason: messageOf(error), ...describeError(error),
+          });
+          await markRetrying(storage, cid);
+          await sleep(wait);
+          delay = Math.min(delay * 2, retry.maxDelayMs);
+          continue;
+        }
+        logger.error('Operation still failing transiently past its retry deadline', {
+          method: methodName, cid, attempt, reason: messageOf(error), ...describeError(error),
+        });
+        const message = `the ledger cannot complete this until an operator acts: ${messageOf(error)}`;
+        await finalize(storage, finP2PClient, cid, 'failed',
+          wrappedResponse(methodName, opMetadata, [cid, ErrorCodes.LedgerOperatorActionRequired, message]));
+        return;
+      }
+      logger.error('Operation failed', { method: methodName, cid, ...describeError(error) });
+      const [code, message] = error instanceof BusinessError ? [error.code, error.message] : [1, String(error)];
+      await finalize(storage, finP2PClient, cid, 'failed', wrappedResponse(methodName, opMetadata, [cid, code, message]));
+      return;
+    }
   }
 }
 
@@ -251,32 +346,54 @@ const rehydrateInputs = (inputs: any): any => {
   return Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, rehydrateInputs(v)]));
 };
 
-export function createServiceProxy<T extends object>(
+/**
+ * The arguments to replay a stored operation with.
+ *
+ * `JSON.stringify` writes `undefined` as `null` when it is an *array element*,
+ * and the stored inputs are the argument array, so an omitted optional
+ * argument comes back as `null` and the adapter sees a value where the first
+ * call saw nothing. Every optional positional on the service interfaces is
+ * declared `| undefined`, not `| null`, so this is a real difference between a
+ * first run and its replay.
+ *
+ * Only the arguments themselves are restored. A `null` nested inside one was
+ * written as a real null and means it.
+ */
+const replayArgs = (inputs: any): any => {
+  const args = rehydrateInputs(inputs);
+  return Array.isArray(args) ? args.map((arg: any) => (arg === null ? undefined : arg)) : args;
+};
+
+/** `createServiceProxy` with options, e.g. `createServiceProxyWith({ transientRetry: { deadlineMs } })(...)`. */
+export const createServiceProxyWith = (options: ServiceProxyOptions) => <T extends object>(
   migrationJob: () => Promise<void>,
   storage: WorkflowStorage,
   finP2PClient: FinP2PClient | undefined,
   service: T,
   ...methodsToProxy: (keyof T)[]
-): T {
+): T => {
+  const retry = transientRetryOf(options.transientRetry);
   const opMetadata: OperationMetadata | undefined = finP2PClient ? { responseStrategy: 'callback' } : undefined;
 
-  // Wait for migrations, then replay pending operations (crash recovery).
-  const ready = migrationJob().then(() => {
-    methodsToProxy.forEach((m) => {
-      const raw = service[m];
-      if (typeof raw !== 'function') return;
-      const method = raw.bind(service);
+  // Wait for migrations, then replay pending operations (crash recovery). `ready` waits
+  // until the pending rows are read (not until they finish), so a live call can't save
+  // a row the replay then picks up and runs a second time.
+  const ready = migrationJob().then(() => Promise.all(methodsToProxy.map(async (m) => {
+    const raw = service[m];
+    if (typeof raw !== 'function') return;
+    const method = raw.bind(service);
 
-      storage.getPendingOperations(String(m)).then(
-        (operations) => {
-          for (const op of operations) {
-            executeAndFinalize(method, rehydrateInputs(op.inputs), op.method, op.cid, opMetadata, storage, finP2PClient);
-          }
-        },
-        (error) => logger.error('Failed to fetch pending operations', { error }),
-      );
-    });
-  });
+    let operations;
+    try {
+      operations = await storage.getPendingOperations(String(m));
+    } catch (error) {
+      logger.error('Failed to fetch pending operations', { error });
+      return;
+    }
+    for (const op of operations) {
+      executeAndFinalize(method, replayArgs(op.inputs), op.method, op.cid, op.created_at, opMetadata, storage, finP2PClient, retry);
+    }
+  })));
 
   const getOperationStatusMethod: keyof CommonService = 'operationStatus';
 
@@ -327,11 +444,21 @@ export function createServiceProxy<T extends object>(
         // Fire-and-forget: execute in background, finalize handles errors
         executeAndFinalize(
           originalMethod.bind(this === receiver ? target : this),
-          args, String(prop), correlationId, opMetadata, storage, finP2PClient,
+          args, String(prop), correlationId, storageOperation.created_at, opMetadata, storage, finP2PClient, retry,
         );
 
         return pendingPlaceholder;
       };
     },
   });
+};
+
+export function createServiceProxy<T extends object>(
+  migrationJob: () => Promise<void>,
+  storage: WorkflowStorage,
+  finP2PClient: FinP2PClient | undefined,
+  service: T,
+  ...methodsToProxy: (keyof T)[]
+): T {
+  return createServiceProxyWith({})(migrationJob, storage, finP2PClient, service, ...methodsToProxy);
 }
