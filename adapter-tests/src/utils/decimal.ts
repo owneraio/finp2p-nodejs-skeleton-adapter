@@ -28,3 +28,7 @@ export const compareDecimals = (a: string, b: string): number => {
 export const amountWithinLimits = (amount: string, limits?: { minAmount?: string; maxAmount?: string }): boolean =>
   (limits?.minAmount === undefined || compareDecimals(amount, limits.minAmount) >= 0)
   && (limits?.maxAmount === undefined || compareDecimals(amount, limits.maxAmount) <= 0);
+
+/** True unless both limits are set and the minimum exceeds the maximum. */
+export const limitsOrdered = (limits?: { minAmount?: string; maxAmount?: string }): boolean =>
+  limits?.minAmount === undefined || limits.maxAmount === undefined || compareDecimals(limits.minAmount, limits.maxAmount) <= 0;

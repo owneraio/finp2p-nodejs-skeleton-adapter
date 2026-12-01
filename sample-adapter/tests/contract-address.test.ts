@@ -353,6 +353,18 @@ describe('exact decimal limit checks', () => {
     expect(decimal.amountWithinLimits('10', limits)).toBe(want);
   });
 
+  test.each([
+    { name: 'no limits', limits: undefined, want: true },
+    { name: 'only a minimum', limits: { minAmount: '5' }, want: true },
+    { name: 'only a maximum', limits: { maxAmount: '5' }, want: true },
+    { name: 'minimum below the maximum', limits: { minAmount: '1', maxAmount: '10' }, want: true },
+    { name: 'minimum equal to the maximum', limits: { minAmount: '10.0', maxAmount: '10' }, want: true },
+    { name: 'minimum above the maximum', limits: { minAmount: '11', maxAmount: '10' }, want: false },
+    { name: 'minimum a hair above the maximum', limits: { minAmount: '10.000000000000000001', maxAmount: '10' }, want: false },
+  ])('limits ordered: $name', ({ limits, want }) => {
+    expect(decimal.limitsOrdered(limits)).toBe(want);
+  });
+
   test('a value that is not a decimal throws', () => {
     expect(() => decimal.compareDecimals('1e3', '1')).toThrow(/decimal/);
   });

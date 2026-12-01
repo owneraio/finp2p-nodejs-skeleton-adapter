@@ -6,7 +6,7 @@ import { TestHelpers } from './utils/test-assertions';
 import { TestFixtures } from './utils/test-fixtures';
 import { ACTOR_NAMES, SCENARIOS } from './utils/test-constants';
 import { generateId } from './utils/utils';
-import { amountWithinLimits } from './utils/decimal';
+import { amountWithinLimits, limitsOrdered } from './utils/decimal';
 import {
   CONTRACT_ADDRESS_FORMATS, isValidContractAddress, normalizeContractAddress, respellContractAddress, sameContract, unlistedContractAddress,
 } from './utils/contract-address';
@@ -50,6 +50,8 @@ const expectValidCapabilities = (capabilities: Capabilities) => {
           expect(limit).toMatch(AMOUNT);
         }
       }
+      // the router refuses a minimum above the maximum
+      expect(limitsOrdered(restrictions)).toBe(true);
     }
   }
 };
