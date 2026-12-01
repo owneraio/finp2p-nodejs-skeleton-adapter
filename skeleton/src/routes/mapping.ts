@@ -148,14 +148,16 @@ export const executionContextFromAPI = (
   if (contractFormat !== undefined && !CONTRACT_ADDRESS_FORMATS.includes(contractFormat)) {
     throw new ValidationError(`executionContext.contractFormat must be one of ${CONTRACT_ADDRESS_FORMATS.join(', ')}`);
   }
-  const hasContract = contract !== undefined && contract.trim() !== '';
+  if (contract !== undefined && contract.trim() === '') {
+    throw new ValidationError('executionContext.contract must not be blank');
+  }
   return {
     planId: executionPlanId,
     sequence: instructionSequenceNumber,
     counterpartyAssetId,
     counterpartySettlementId,
-    ...(hasContract ? { contract } : {}),
-    ...(hasContract && contractFormat !== undefined ? { contractFormat } : {}),
+    ...(contract !== undefined ? { contract } : {}),
+    ...(contract !== undefined && contractFormat !== undefined ? { contractFormat } : {}),
   };
 };
 

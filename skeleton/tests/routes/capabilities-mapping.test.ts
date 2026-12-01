@@ -16,8 +16,6 @@ describe('executionContextFromAPI contract', () => {
   const cases: { name: string; input: string | undefined; expected: string | undefined }[] = [
     { name: 'keeps a contract', input: CONTRACT, expected: CONTRACT },
     { name: 'keeps a non-address service identifier', input: 'custody-api', expected: 'custody-api' },
-    { name: 'drops an empty contract', input: '', expected: undefined },
-    { name: 'drops a blank contract', input: '   ', expected: undefined },
     { name: 'leaves an absent contract absent', input: undefined, expected: undefined },
   ];
 
@@ -48,11 +46,8 @@ describe('executionContextFromAPI contractFormat', () => {
     expect('contractFormat' in ctx).toBe(false);
   });
 
-  test('a dropped blank contract takes its format with it', () => {
-    const ctx = executionContextFromAPI(apiContext('  ', 'url'));
-
-    expect('contract' in ctx).toBe(false);
-    expect('contractFormat' in ctx).toBe(false);
+  test('a blank contract is refused whatever its format', () => {
+    expect(() => executionContextFromAPI(apiContext('  ', 'url'))).toThrow(ValidationError);
   });
 
   test.each([
@@ -71,6 +66,16 @@ describe('executionContextFromAPI contractFormat', () => {
     const out = executionContextOptToAPI({ planId: 'plan-1', sequence: 3, contract: CONTRACT, contractFormat: 'caip10' });
 
     expect(out).toEqual({ executionPlanId: 'plan-1', instructionSequenceNumber: 3 });
+  });
+});
+
+describe('executionContextFromAPI blank contract', () => {
+  test.each([
+    { name: 'an empty string', input: '' },
+    { name: 'spaces', input: '   ' },
+    { name: 'a tab and a newline', input: '\t\n' },
+  ])('rejects $name with a validation error', ({ input }) => {
+    expect(() => executionContextFromAPI(apiContext(input))).toThrow(new ValidationError('executionContext.contract must not be blank'));
   });
 });
 
