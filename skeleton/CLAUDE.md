@@ -115,7 +115,14 @@ Provides **idempotent async operation persistence** backed by PostgreSQL:
   4. Executes the actual service method asynchronously
   5. Updates the operation status on completion
   6. Optionally sends a callback to the router via `FinP2PClient.sendCallback`
-  7. On restart, replays all `in_progress` operations
+  7. On restart, replays all `in_progress` operations (live calls wait until the replay has read its rows, so a new row is never run twice)
+
+  How a throw from the service method ends the operation:
+  - **Transient** (`TransientError`, or any error with `transient === true`, so plugins that only depend on their SPI can throw it): nothing reached the ledger, so the operation stays `in_progress` and the same inputs run again with backoff (1 s doubling, capped at 60 s). The deadline is the row's `created_at` plus `transientRetry.deadlineMs` (default 10 min), so a restart resumes the retry without resetting it. Past the deadline the operation fails with `ErrorCodes.LedgerOperatorActionRequired` (7312) and the last message. Only throw it when the plugin knows nothing was sent: an unknown outcome is not transient. The skeleton never guesses from network error codes, and it doesn't search the cause chain.
+  - **`BusinessError`**: fails at once with its own code and message.
+  - **Anything else**: fails at once with code 1, as before.
+
+  Set the retry with `createServiceProxyWith({ transientRetry: { deadlineMs } })(...)`; `createServiceProxy` uses the defaults. On a sync route, a transient throw answers 503 (`routes/errors.ts`), so the router retries under the same idempotency key.
 - **`migrator.ts`** &mdash; Runs database migrations using [goose](https://github.com/pressly/goose) (Go-based migration tool). Migrations are in `migrations/*.sql`.
 
 ### Service defaults (`src/services/`)
