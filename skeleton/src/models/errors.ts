@@ -84,12 +84,12 @@ export class AccountNotFoundError extends Error {
   }
 }
 
-/** The asset is unknown to this adapter. Mapped to HTTP 404. */
+/** The asset is unknown to this adapter. Mapped to HTTP 404, code 1101 unless another is given. */
 export class AssetNotFoundError extends Error {
 
   code: number;
 
-  constructor(message: string, code: number = 0) {
+  constructor(message: string, code: number = 1101) {
     super(message);
     this.name = 'AssetNotFoundError';
     this.code = code;

@@ -3076,7 +3076,7 @@ export interface operations {
                      * @example {
                      *       "errors": [
                      *         {
-                     *           "code": 0,
+                     *           "code": 1101,
                      *           "message": "Asset bank-x:102:asset-1 not found"
                      *         }
                      *       ]
@@ -3085,7 +3085,7 @@ export interface operations {
           'application/json': components['schemas']['APIErrors'];
         };
       };
-      /** @description The adapter does not report asset capabilities */
+      /** @description The adapter does not support capability queries. The router then fails the capability update with 2001. */
       501: {
         headers: {
           [name: string]: unknown;

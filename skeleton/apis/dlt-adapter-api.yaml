@@ -1036,10 +1036,10 @@ paths:
                 $ref: 'common-external-components.yaml#/components/schemas/APIErrors'
               example:
                 errors:
-                  - code: 0
+                  - code: 1101
                     message: 'Asset bank-x:102:asset-1 not found'
         '501':
-          description: 'The adapter does not report asset capabilities'
+          description: 'The adapter does not support capability queries. The router then fails the capability update with 2001.'
           content:
             application/json:
               schema:

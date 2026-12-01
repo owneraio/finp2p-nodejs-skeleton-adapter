@@ -70,7 +70,7 @@ describe('POST /api/assets/getCapabilities', () => {
       name: 'unknown asset answers 404',
       service: { getCapabilities: async () => { throw new AssetNotFoundError('no such asset'); } },
       status: 404,
-      expected: { errors: [{ code: 0, message: 'no such asset' }] },
+      expected: { errors: [{ code: 1101, message: 'no such asset' }] },
     },
     {
       name: 'listed capabilities keep native, contracts and restrictions, absent fields stay absent',
