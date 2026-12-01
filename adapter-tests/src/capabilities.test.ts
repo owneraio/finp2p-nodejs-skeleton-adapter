@@ -230,8 +230,8 @@ export function capabilitiesTests(ledger?: Partial<LedgerProfile>, options?: Cap
       const setup = await setupTransfer();
       const { seller, buyer, asset, capabilities } = setup;
       const entry = capabilities.find(({ instruction }) => instruction === TRANSFER);
-      if (!entry || entry.native === true) {
-        // the adapter lists no TRANSFER, or runs it natively; the next test covers that case
+      if (entry?.native === true) {
+        // the adapter runs TRANSFER natively; the next test covers that case
         return;
       }
 
