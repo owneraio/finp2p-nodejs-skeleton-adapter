@@ -1525,7 +1525,7 @@ components:
         native:
           type: 'boolean'
           default: false
-          description: 'Native means the router names no contract and the adapter runs the instruction its own way. Set it only where the adapter has such a default path that does not hide a contract choice. An instruction the adapter can run only through a contract lists contracts and leaves native false. The router then sends neither `executionContext.contract` nor `executionContext.contractFormat`. An adapter refuses a request with no `executionContext.contract` for an instruction it does not mark native.'
+          description: 'Native means the router names no contract and the adapter runs the instruction its own way. Set it only where the adapter has such a default path that does not hide a contract choice. An instruction the adapter can run only through a contract lists contracts and leaves native false. When the instruction runs native, the router sends neither `executionContext.contract` nor `executionContext.contractFormat`; a contract-only instruction always receives the chosen contract. An adapter refuses a request with no `executionContext.contract` for an instruction it does not mark native.'
     contractCapability:
       type: 'object'
       description: 'A contract the instruction can use, identified by its address and format. Names and descriptions for display come from a data provider, not from this list.'

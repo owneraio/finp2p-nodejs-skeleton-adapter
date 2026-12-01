@@ -780,7 +780,7 @@ export interface components {
       /** @description The contracts the instruction can run through. Optional. Absent or empty when the instruction is native only. */
       contracts?: components['schemas']['contractCapability'][];
       /**
-             * @description Native means the router names no contract and the adapter runs the instruction its own way. Set it only where the adapter has such a default path that does not hide a contract choice. An instruction the adapter can run only through a contract lists contracts and leaves native false. The router then sends neither `executionContext.contract` nor `executionContext.contractFormat`. An adapter refuses a request with no `executionContext.contract` for an instruction it does not mark native.
+             * @description Native means the router names no contract and the adapter runs the instruction its own way. Set it only where the adapter has such a default path that does not hide a contract choice. An instruction the adapter can run only through a contract lists contracts and leaves native false. When the instruction runs native, the router sends neither `executionContext.contract` nor `executionContext.contractFormat`; a contract-only instruction always receives the chosen contract. An adapter refuses a request with no `executionContext.contract` for an instruction it does not mark native.
              * @default false
              */
       native: boolean;
@@ -1736,7 +1736,7 @@ export interface components {
          *     Every format: the address is valid UTF-8, has no Unicode control or format characters (a leading byte order mark included) and is at most 1024 bytes.
          *
          *     - caip10: a CAIP-10 account id (namespace:reference:address). The namespace is lowercased, an eip155 account (0x and 40 hex digits) is lowercased, other parts are kept as sent. An eip155 chain reference is a positive decimal number with no leading zero.
-         *     - url: an absolute URL with a scheme. The scheme and host are lowercased (ASCII letters only), leading zeros of a numeric port are dropped, and port 80 on http and 443 on https are dropped. A port above 65535 is invalid. An http or https host is not empty, a bracketed host is an IPv6 literal, and an escaped host decodes to valid UTF-8. Dot segments are not resolved. Percent-encoding is normalized in the path and the opaque part. The query is kept as sent. User info and a fragment are not allowed.
+         *     - url: an absolute URL with a scheme. The scheme and host are lowercased (ASCII letters only), leading zeros of a numeric port are dropped, and port 80 on http and 443 on https are dropped. An empty port is dropped. An empty path after the host becomes `/`. Path bytes that need it (space, non-ASCII) are percent-encoded. A port above 65535 is invalid. An http or https host is not empty, a bracketed host is an IPv6 literal, and an escaped host decodes to valid UTF-8. Dot segments are not resolved. Percent-encoding is normalized in the path and the opaque part. The query is kept as sent. User info and a fragment are not allowed.
          *     - opaque: any other identifier, compared exactly.
          * @enum {string}
          */
