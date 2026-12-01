@@ -256,12 +256,23 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
  * Run the method until it gives an answer, then finalize it (persist + callback).
  *
  * A transient throw (`isTransient`) means nothing reached the ledger, so the operation
- * stays in_progress and the same (method, inputs) runs again with jittered backoff, each
- * failure logged at warning. Past the
+ * stays in_progress with sub_status 'retrying', and the same (method, inputs) runs again
+ * with jittered backoff, each failure logged at warning. Past the
  * deadline, counted from the row's created_at, it fails with
  * `ErrorCodes.LedgerOperatorActionRequired` and the last message. A `BusinessError`
  * fails at once with its own code; any other throw fails at once with code 1.
  */
+/** Best effort: a failed write is logged and the retry goes on. Storage without
+ *  `markRetrying` (a test double) is skipped. */
+async function markRetrying(storage: WorkflowStorage, cid: string): Promise<void> {
+  if (typeof storage.markRetrying !== 'function') return;
+  try {
+    await storage.markRetrying(cid);
+  } catch (err) {
+    logger.warning('Failed to mark operation as retrying', { cid, ...describeError(err) });
+  }
+}
+
 async function executeAndFinalize(
   method: Function,
   args: any[],
@@ -288,6 +299,7 @@ async function executeAndFinalize(
           logger.warning('Operation failed transiently, retrying', {
             method: methodName, cid, attempt, retryInMs: Math.round(wait), reason: messageOf(error), ...describeError(error),
           });
+          await markRetrying(storage, cid);
           await sleep(wait);
           delay = Math.min(delay * 2, retry.maxDelayMs);
           continue;
