@@ -19,6 +19,8 @@ export interface AdapterTestConfig {
   /**
    * Runs the asset capabilities suite (create-asset capabilities, `POST /assets/getCapabilities`,
    * `executionContext.contract`); only for adapters implementing `TokenService.getCapabilities`.
+   * The base suites send ISSUE, TRANSFER, HOLD, RELEASE, REVERT_HOLD and REDEEM (and SWAP with
+   * `swap`) with no contract, so the adapter must list those instructions as native.
    */
   capabilities?: boolean;
   /**

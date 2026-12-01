@@ -77,7 +77,9 @@ export interface CapabilitiesTestOptions {
  * suite runs a transfer through a listed contract, through another spelling of it, and one through
  * an unlisted address that must be refused, comparing addresses the way the router does:
  * normalized by format. It also sends a transfer with no contract: one the adapter does not mark
- * native must be refused, one it marks native must run.
+ * native must be refused, one it marks native must run. The base suites send ISSUE, TRANSFER, HOLD,
+ * RELEASE, REVERT_HOLD and REDEEM (and SWAP with `swap`) with no contract, so with capabilities on
+ * the adapter must list those instructions as native.
  */
 export function capabilitiesTests(ledger?: Partial<LedgerProfile>, options?: CapabilitiesTestOptions) {
   describe('Asset Capabilities', () => {
