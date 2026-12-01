@@ -275,8 +275,10 @@ export const respellContractAddress = (address: string, format: ContractAddressF
   }
   const defaultPort = DEFAULT_PORTS[parts[1].toLowerCase()];
   const authority = parts[2].replace(/:$/, '');
-  const withPort = defaultPort && !/:\d+$/.test(authority) ? `${authority}:${defaultPort}` : authority;
-  return `${upperAscii(parts[1])}://${upperAscii(withPort)}${parts[3]}`;
+  const respelled = (host: string) => `${upperAscii(parts[1])}://${upperAscii(host)}${parts[3]}`;
+  const withPort = defaultPort && !/:\d+$/.test(authority) ? respelled(`${authority}:${defaultPort}`) : undefined;
+  // the added port must not push a valid address past the length limit
+  return withPort !== undefined && Buffer.byteLength(withPort, 'utf8') <= MAX_ADDRESS_BYTES ? withPort : respelled(authority);
 };
 
 /**

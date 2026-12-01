@@ -295,6 +295,20 @@ describe('respell and unlisted helpers', () => {
     expect(suite.sameContract({ address: got, addressFormat: 'url' }, { address, addressFormat: 'url' })).toBe(true);
   });
 
+  test.each([1021, 1022, 1023, 1024].flatMap((size) => ['http', 'https'].map((scheme) => ({ size, scheme }))))(
+    'respell: a $scheme url of $size bytes stays within the limit',
+    ({ size, scheme }) => {
+      const prefix = `${scheme}://x.com/`;
+      const address = prefix + 'a'.repeat(size - prefix.length);
+
+      const got = suite.respellContractAddress(address, 'url');
+
+      expect(Buffer.byteLength(address, 'utf8')).toBe(size);
+      expect(Buffer.byteLength(got, 'utf8')).toBeLessThanOrEqual(1024);
+      expect(suite.sameContract({ address: got, addressFormat: 'url' }, { address, addressFormat: 'url' })).toBe(true);
+    },
+  );
+
   test.each([
     { name: 'caip10 eip155', format: 'caip10' as const, address: `eip155:137:${EVM_LOWER}`, prefix: 'eip155:137:0x' },
     { name: 'caip10 other namespace', format: 'caip10' as const, address: 'cosmos:Cosmoshub-4:abc', prefix: 'cosmos:Cosmoshub-4:not-listed-' },
