@@ -11,7 +11,9 @@ import {
 import { logger, ProofProvider } from '@owneraio/finp2p-nodejs-skeleton-adapter';
 import { Transaction } from './model';
 import { Storage } from './storage';
-import { sameContract } from './contract-address';
+import {
+  contractRefusal, INSTRUCTION_ISSUE, INSTRUCTION_REDEEM, INSTRUCTION_SWAP, INSTRUCTION_TRANSFER, sampleCapabilities,
+} from './capabilities';
 import {
   generateId,
 } from './utils';
@@ -21,47 +23,6 @@ const SUPPORTED_STANDARD = 'mock';
 
 /** LedgerBindingNotSupportedErr — the ledger does not support the requested network/standard. */
 const LEDGER_BINDING_NOT_SUPPORTED = 7311;
-
-const TRANSFER_INSTRUCTION = 'INSTRUCTION_TRANSFER';
-
-/**
- * Every sample asset lists every instruction the sample runs, each native. Transfers can also go
- * through two in-memory gates; the other instructions list no contract.
- */
-const sampleCapabilities = (): InstructionCapability[] => [
-  {
-    instruction: TRANSFER_INSTRUCTION,
-    native: true,
-    contracts: [
-      { address: 'inmemory:mock:transfer-gate', addressFormat: 'caip10', restrictions: { minAmount: '1' } },
-      { address: 'https://gate.sample.example/transfer', addressFormat: 'url' },
-    ],
-  },
-  { instruction: 'INSTRUCTION_ISSUE', native: true },
-  { instruction: 'INSTRUCTION_REDEEM', native: true },
-  { instruction: 'INSTRUCTION_HOLD', native: true },
-  { instruction: 'INSTRUCTION_RELEASE', native: true },
-  { instruction: 'INSTRUCTION_REVERT_HOLD', native: true },
-  { instruction: 'INSTRUCTION_SWAP', native: true },
-];
-
-/**
- * Why the request cannot run, or undefined when it can. A named contract must be one the instruction
- * lists; a request with no contract needs the instruction to be marked native.
- */
-export const contractRefusal = (
-  capabilities: InstructionCapability[], instruction: string, exCtx: ExecutionContext | undefined,
-): string | undefined => {
-  if (exCtx?.contract === undefined) {
-    return capabilities.some((c) => c.instruction === instruction && c.native === true)
-      ? undefined
-      : `${instruction} needs a contract, it is not native`;
-  }
-  const { contract, contractFormat } = exCtx;
-  const listed = capabilities.some((c) => c.instruction === instruction
-    && c.contracts?.some((k) => sameContract(k, { address: contract, addressFormat: contractFormat ?? k.addressFormat })));
-  return listed ? undefined : `contract ${contract} is not listed for ${instruction}`;
-};
 
 export class TokenServiceImpl extends CommonServiceImpl implements TokenService {
 
@@ -119,6 +80,10 @@ export class TokenServiceImpl extends CommonServiceImpl implements TokenService 
   public async issue(idempotencyKey: string, asset: Asset, destination: Destination, quantity: string, exCtx: ExecutionContext | undefined): Promise<ReceiptOperation> {
     logger.info(`Issuing ${quantity} of ${asset.assetId} to ${destination.finId}`);
 
+    const refusal = contractRefusal(sampleCapabilities(), INSTRUCTION_ISSUE, exCtx);
+    if (refusal !== undefined) {
+      return failedReceiptOperation(1, refusal);
+    }
     this.storage.credit(destination.finId, quantity, asset.assetId);
     const tx = new Transaction(quantity, asset, undefined, destination, exCtx, 'issue', undefined);
     this.storage.registerTransaction(tx);
@@ -137,7 +102,7 @@ export class TokenServiceImpl extends CommonServiceImpl implements TokenService 
 
     // the router sends back the address of a contract the asset lists, or none for a native instruction;
     // the address is compared after normalizing by its format, and anything else is refused
-    const refusal = contractRefusal(sampleCapabilities(), TRANSFER_INSTRUCTION, exCtx);
+    const refusal = contractRefusal(sampleCapabilities(), INSTRUCTION_TRANSFER, exCtx);
     if (refusal !== undefined) {
       return failedReceiptOperation(1, refusal);
     }
@@ -157,6 +122,10 @@ export class TokenServiceImpl extends CommonServiceImpl implements TokenService 
   ): Promise<SwapOperation> {
     logger.info(`Swapping ${asset.quantity} of ${asset.asset.assetId} for ${settlement.quantity} of ${settlement.asset.assetId}`, { operationId, numberOfReceipts });
 
+    const refusal = contractRefusal(sampleCapabilities(), INSTRUCTION_SWAP, exCtx);
+    if (refusal !== undefined) {
+      return failedSwapOperation(1, refusal);
+    }
     if (numberOfReceipts !== 1 && numberOfReceipts !== 2) {
       return failedSwapOperation(1, `numberOfReceipts must be 1 or 2, got ${numberOfReceipts}`);
     }
@@ -199,6 +168,10 @@ export class TokenServiceImpl extends CommonServiceImpl implements TokenService 
   ): Promise<ReceiptOperation> {
     logger.info(`Redeeming ${quantity} of ${asset.assetId} from ${source.finId}`);
 
+    const refusal = contractRefusal(sampleCapabilities(), INSTRUCTION_REDEEM, exCtx);
+    if (refusal !== undefined) {
+      return failedReceiptOperation(1, refusal);
+    }
     // if (!await verifySignature(signature, source.finId)) {
     //   return failedReceiptOperation(1, 'Signature verification failed');
     // }

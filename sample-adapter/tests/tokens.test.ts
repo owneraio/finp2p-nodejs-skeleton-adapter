@@ -3,7 +3,9 @@
  */
 import { Asset, ExecutionContext, InstructionCapability, Signature } from '@owneraio/finp2p-nodejs-skeleton-adapter';
 import { Storage } from '../src/services/inmemory/storage';
-import { contractRefusal, TokenServiceImpl } from '../src/services/inmemory/tokens';
+import { contractRefusal } from '../src/services/inmemory/capabilities';
+import { EscrowServiceImpl } from '../src/services/inmemory/escrow';
+import { TokenServiceImpl } from '../src/services/inmemory/tokens';
 
 const GATE = 'inmemory:mock:transfer-gate';
 const URL_GATE = 'https://gate.sample.example/transfer';
@@ -91,5 +93,75 @@ describe('contractRefusal', () => {
 
   test('a contract-less request names the missing contract in its reason', () => {
     expect(contractRefusal(capabilities, 'INSTRUCTION_SWAP', ctx())).toBe('INSTRUCTION_SWAP needs a contract, it is not native');
+  });
+});
+
+describe('every instruction checks the contract it is sent', () => {
+  const OP = 'op-1';
+  const future = Math.floor(Date.now() / 1000) + 3600;
+
+  /** A seller holding 10, a buyer with nothing, and a hold of 1 for the release and rollback cases. */
+  const setup = () => {
+    const storage = new Storage();
+    storage.createAsset(asset.assetId, asset);
+    storage.credit('seller', '10', asset.assetId);
+    storage.debit('seller', '1', asset.assetId);
+    storage.saveHoldOperation(OP, 'seller', '1');
+    return { storage, tokens: new TokenServiceImpl(storage, undefined), escrow: new EscrowServiceImpl(storage, undefined) };
+  };
+  type Services = ReturnType<typeof setup>;
+
+  const seller = { finId: 'seller' };
+  const buyer = { finId: 'buyer' };
+  const leg = { asset, source: seller, destination: buyer, quantity: '1' };
+  const run: Record<string, (s: Services, exCtx: ExecutionContext | undefined) => Promise<{ type: string }>> = {
+    transfer: ({ tokens }, c) => tokens.transfer('key', 'nonce', seller, buyer, asset, '1', signature, c),
+    issue: ({ tokens }, c) => tokens.issue('key', asset, buyer, '1', c),
+    redeem: ({ tokens }, c) => tokens.redeem('key', 'nonce', seller, asset, '1', undefined, signature, c),
+    swap: ({ tokens }, c) => tokens.swap('key', 'nonce', 'swap-1', leg, leg, 1, future, c),
+    hold: ({ escrow }, c) => escrow.hold('key', 'nonce', seller, buyer, asset, '1', signature, 'op-2', c),
+    release: ({ escrow }, c) => escrow.release('key', seller, buyer, asset, '1', OP, c),
+    rollback: ({ escrow }, c) => escrow.rollback('key', seller, asset, '1', OP, c),
+  };
+  const instructions = [
+    { method: 'transfer', instruction: 'INSTRUCTION_TRANSFER' },
+    { method: 'issue', instruction: 'INSTRUCTION_ISSUE' },
+    { method: 'redeem', instruction: 'INSTRUCTION_REDEEM' },
+    { method: 'swap', instruction: 'INSTRUCTION_SWAP' },
+    { method: 'hold', instruction: 'INSTRUCTION_HOLD' },
+    { method: 'release', instruction: 'INSTRUCTION_RELEASE' },
+    { method: 'rollback', instruction: 'INSTRUCTION_REVERT_HOLD' },
+  ];
+  const exCtx = (contract?: string, contractFormat?: ExecutionContext['contractFormat']) =>
+    ({ planId: 'plan-1', sequence: 1, ...(contract !== undefined ? { contract, contractFormat } : {}) });
+
+  test.each(instructions)('$method ($instruction) refuses an unlisted contract and moves nothing', async ({ method }) => {
+    const services = setup();
+
+    const result = await run[method](services, exCtx('inmemory:mock:other-gate', 'caip10'));
+
+    expect(result.type).toBe('failure');
+    expect(services.storage.getBalance('seller', asset.assetId)).toBe('9');
+    expect(services.storage.getBalance('buyer', asset.assetId)).toBe('0');
+    expect(services.storage.getHoldOperation(OP)).toBeDefined();
+    expect(services.storage.getHoldOperation('op-2')).toBeUndefined();
+  });
+
+  test.each(instructions)('$method ($instruction) refuses a contract listed only for transfer', async ({ method, instruction }) => {
+    if (instruction === 'INSTRUCTION_TRANSFER') {
+      return;
+    }
+    const services = setup();
+
+    const result = await run[method](services, exCtx(GATE, 'caip10'));
+
+    expect(result.type).toBe('failure');
+    expect(services.storage.getBalance('buyer', asset.assetId)).toBe('0');
+  });
+
+  test.each(instructions)('$method ($instruction) runs with no contract', async ({ method }) => {
+    const result = await run[method](setup(), exCtx());
+
+    expect(result.type).toBe('success');
   });
 });
