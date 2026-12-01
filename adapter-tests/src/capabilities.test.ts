@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { LedgerAPI } from '@owneraio/finp2p-nodejs-skeleton-adapter';
 import { LedgerAPIClient } from './api/api';
 import { TestDataBuilder } from './utils/test-builders';
@@ -171,10 +172,19 @@ export function capabilitiesTests(ledger?: Partial<LedgerProfile>, options?: Cap
       expect(normalized(capabilities)).toStrictEqual(normalized(created.response?.capabilities ?? []));
     });
 
-    test('getCapabilities for an unknown asset answers 404', async () => {
+    test('getCapabilities for an unknown asset answers 404 with error code 1101', async () => {
       const unknown = builder.buildFinP2PAsset();
 
-      await expect(client.tokens.getCapabilities({ asset: unknown })).rejects.toMatch(/404/);
+      // raw axios: the client rejects with the message only, which drops the body
+      const response = await axios.post(
+        `${client.tokens.host}/assets/getCapabilities`,
+        { asset: unknown },
+        { headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }, validateStatus: () => true },
+      );
+
+      expect(response.status).toBe(404);
+      // 1101 (ResourceNotFoundErr) is the only code the router reads as an unknown asset
+      expect(response.data?.errors?.[0]?.code).toBe(1101);
     });
 
     contractTest('a transfer through a listed contract address executes and moves the funds', async () => {
