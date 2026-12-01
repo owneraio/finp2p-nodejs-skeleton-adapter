@@ -7,7 +7,7 @@ import {
   successfulReceiptOperation,
 } from '../../src/models';
 import { setTimeout as setTimeoutPromise } from 'node:timers/promises';
-import { createServiceProxyWith, migrateIfNeeded, WorkflowStorage } from '../../src/workflows';
+import { createServiceProxyWith, jittered, migrateIfNeeded, WorkflowStorage } from '../../src/workflows';
 import { errorHandler } from '../../src/routes/errors';
 import { FinP2PClient } from '@owneraio/finp2p-client';
 import { MockFinP2PServer } from '../support/mock-finp2p-server';
@@ -36,7 +36,8 @@ const receipt = (id: string) => ({
   operationType: 'hold',
 } as any);
 
-const fast = (deadlineMs = 10_000) => createServiceProxyWith({ transientRetry: { deadlineMs, initialDelayMs: 20, maxDelayMs: 50 } });
+const fast = (deadlineMs = 10_000, byMethod?: Record<string, number>) =>
+  createServiceProxyWith({ transientRetry: { deadlineMs, byMethod, initialDelayMs: 20, maxDelayMs: 50 } });
 
 async function waitForStatus(storage: WorkflowStorage, cid: string, status: 'succeeded' | 'failed', timeoutMs = 10_000): Promise<any> {
   const start = Date.now();
@@ -59,6 +60,18 @@ describe('isTransient', () => {
     expect(isTransient(Object.assign(new Error('wrapped'), { cause: new TransientError('down') }))).toBe(false);
     expect(isTransient(null)).toBe(false);
     expect(new TransientError('down', { cause: 'econnrefused' }).cause).toBe('econnrefused');
+  });
+});
+
+describe('jittered', () => {
+  test('spreads a wait by 20% either way', () => {
+    expect(jittered(1000, () => 0)).toBeCloseTo(800);
+    expect(jittered(1000, () => 0.5)).toBeCloseTo(1000);
+    expect(jittered(1000, () => 1)).toBeCloseTo(1200);
+    const waits = Array.from({ length: 200 }, () => jittered(1000));
+    expect(Math.min(...waits)).toBeGreaterThanOrEqual(800);
+    expect(Math.max(...waits)).toBeLessThanOrEqual(1200 + 1e-9);
+    expect(new Set(waits).size).toBeGreaterThan(1);
   });
 });
 
@@ -150,7 +163,7 @@ describe('proxied transient failure', () => {
   test('a restart resumes the retry and keeps the deadline from created_at', async () => {
     for (const [cid, age] of [['recent', '1 second'], ['stale', '1 hour']]) {
       await storage.saveOperation({ cid, method: 'hold', status: 'in_progress', inputs: [`idem-${cid}`], outputs: {} });
-      await pool.query(`UPDATE ledger_adapter.operations SET created_at = now() - $2::interval WHERE cid = $1`, [cid, age]);
+      await pool.query(`UPDATE ledger_adapter.operations SET created_at = now() - $2::interval, retry_attempts = 5 WHERE cid = $1`, [cid, age]);
     }
     const calls = new Map<string, number>();
     const service = {
@@ -167,9 +180,65 @@ describe('proxied transient failure', () => {
     const recent = await waitForStatus(storage, 'recent', 'succeeded');
     expect(recent.outputs.receipt.id).toBe('idem-recent');
     expect(calls.get('idem-recent')).toBe(2);
+    expect(recent.retry_attempts).toBe(6); // counting on from before the restart
+    expect(recent.next_attempt_at).toBeNull();
     const stale = await waitForStatus(storage, 'stale', 'failed');
     expect(calls.get('idem-stale')).toBe(1);
     expect(stale.outputs.error.code).toBe(7312);
+  });
+
+  test('a deadline per method: hold gives up on its own short deadline, transfer keeps retrying', async () => {
+    const calls = { hold: 0, transfer: 0 };
+    const service = {
+      async hold(_key: string): Promise<OperationStatus> { calls.hold++; throw new TransientError('hold: no answer'); },
+      async transfer(_key: string): Promise<OperationStatus> { calls.transfer++; throw new TransientError('transfer: no answer'); },
+    };
+    const proxy = fast(60_000, { hold: 300 })(() => Promise.resolve(), storage, finP2PClient, service, 'hold', 'transfer');
+
+    const hold: any = await proxy.hold('idem-h');
+    const transfer: any = await proxy.transfer('idem-t');
+    const failed = await waitForStatus(storage, hold.correlationId, 'failed');
+    expect(failed.outputs.error.code).toBe(7312);
+    await setTimeoutPromise(300);
+    const still = await storage.getOperationByCid(transfer.correlationId);
+    expect(still!.status).toBe('in_progress');
+    expect(calls.transfer).toBeGreaterThan(2);
+  });
+
+  test('a retrying row shows attempts, the last error and the next attempt; operationStatus stays pending', async () => {
+    let up = false;
+    let calls = 0;
+    const service = {
+      async hold(_key: string): Promise<OperationStatus> {
+        calls++;
+        if (!up) throw new TransientError(`REL unreachable #${calls}`);
+        return successfulReceiptOperation(receipt('hold-v'));
+      },
+      async operationStatus(_cid: string): Promise<any> {},
+    };
+    const proxy = createServiceProxyWith({ transientRetry: { initialDelayMs: 100, maxDelayMs: 100 } })(
+      () => Promise.resolve(), storage, finP2PClient, service, 'hold');
+
+    const pending: any = await proxy.hold('idem-v');
+    const cid = pending.correlationId;
+    let row: any;
+    for (let i = 0; i < 100; i++) {
+      row = await storage.getOperationByCid(cid);
+      if ((row?.retry_attempts ?? 0) >= 2) break;
+      await setTimeoutPromise(20);
+    }
+    expect(row.status).toBe('in_progress');
+    expect(row.retry_attempts).toBeGreaterThanOrEqual(2);
+    expect(row.last_error).toBe(`REL unreachable #${row.retry_attempts}`);
+    expect(row.next_attempt_at).toBeInstanceOf(Date);
+    expect(row.next_attempt_at.getTime()).toBeGreaterThan(row.updated_at.getTime() - 1);
+    expect((await proxy.operationStatus(cid)).type).toBe('pending');
+
+    up = true;
+    const done = await waitForStatus(storage, cid, 'succeeded');
+    expect(done.next_attempt_at).toBeNull();
+    expect(done.retry_attempts).toBeGreaterThanOrEqual(2);
+    expect(done.last_error).toMatch(/^REL unreachable/);
   });
 
   test('a business error or a plain error is final at once', async () => {

@@ -13,6 +13,12 @@ export interface Operation {
   status: 'in_progress' | 'succeeded' | 'failed';
   inputs: any;
   outputs: any;
+  /** Transient failures so far; null until the first one. */
+  retry_attempts?: number | null;
+  /** Message of the last transient failure. */
+  last_error?: string | null;
+  /** When the next attempt runs, while the operation retries. */
+  next_attempt_at?: Date | null;
 }
 
 const cloneExcept = (obj: any, key: string): any => {
@@ -114,6 +120,17 @@ export class WorkflowStorage {
     ];
   }
 
+  /** Record a transient failure on a pending operation: attempts so far, the reason,
+   *  and when it runs next. The row stays in_progress. */
+  async recordRetry(cid: string, attempts: number, lastError: string, nextAttemptAt: Date): Promise<void> {
+    await this.pool.query(
+      `UPDATE ${this.schema}.operations
+      SET retry_attempts = $2, last_error = $3, next_attempt_at = $4, updated_at = NOW()
+      WHERE cid = $1 AND status = 'in_progress';`,
+      [cid, attempts, lastError, nextAttemptAt],
+    );
+  }
+
   async completeOperation(
     cid: string,
     status: Operation['status'],
@@ -121,7 +138,7 @@ export class WorkflowStorage {
   ): Promise<Operation> {
     const result = await this.pool.query(
       `UPDATE ${this.schema}.operations
-      SET status = $1, outputs = $2, updated_at = NOW()
+      SET status = $1, outputs = $2, next_attempt_at = NULL, updated_at = NOW()
       WHERE cid = $3
       RETURNING *;`,
       [

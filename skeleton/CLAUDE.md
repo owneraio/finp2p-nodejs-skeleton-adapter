@@ -118,7 +118,7 @@ Provides **idempotent async operation persistence** backed by PostgreSQL:
   7. On restart, replays all `in_progress` operations (live calls wait until the replay has read its rows, so a new row is never run twice)
 
   How a throw from the service method ends the operation:
-  - **Transient** (`TransientError`, or any error with `transient === true`, so plugins that only depend on their SPI can throw it): nothing reached the ledger, so the operation stays `in_progress` and the same inputs run again with backoff (1 s doubling, capped at 60 s). The deadline is the row's `created_at` plus `transientRetry.deadlineMs` (default 10 min), so a restart resumes the retry without resetting it. Past the deadline the operation fails with `ErrorCodes.LedgerOperatorActionRequired` (7312) and the last message. Only throw it when the plugin knows nothing was sent: an unknown outcome is not transient. The skeleton never guesses from network error codes, and it doesn't search the cause chain.
+  - **Transient** (`TransientError`, or any error with `transient === true`, so plugins that only depend on their SPI can throw it): nothing reached the ledger, so the operation stays `in_progress` and the same inputs run again with backoff (1 s doubling, capped at 60 s, each wait spread by ±20%). Each failure is logged at warning (cid, method, attempt, reason) and stored on the row (`retry_attempts`, `last_error`, `next_attempt_at`); `operationStatus` keeps answering pending. The deadline is the row's `created_at` plus `transientRetry.byMethod[method]` or `transientRetry.deadlineMs` (default 10 min; the router never fails a pending op on a timer, but flags the flow as hanging after `flow_default_park_ttl`, 30 min at the least, so keep deadlines well under that), so a restart resumes the retry without resetting it. Past the deadline the operation fails with `ErrorCodes.LedgerOperatorActionRequired` (7312) and the last message. Only throw it when the plugin knows nothing was sent: an unknown outcome is not transient. The skeleton never guesses from network error codes, and it doesn't search the cause chain.
   - **`BusinessError`**: fails at once with its own code and message.
   - **Anything else**: fails at once with code 1, as before.
 
@@ -179,6 +179,7 @@ When workflow persistence is enabled, the skeleton uses PostgreSQL with a consum
 - `20261123120000_widen_account_mapping_value.sql` &mdash; `account_mappings.value` becomes `TEXT` (an encrypted per-wallet token does not fit 255), and its index becomes a hash index on `value`, because btree refuses an entry over about 2.7 KB and lookups by value are equality only
 - `20261126140000_add_adapter_config.sql`: `adapter_config_values` (sealed value by field id) and `adapter_config_applied` (one row: the applied version and its sealed values), `IF NOT EXISTS` over tables adapters created themselves
 - `20261130120000_add_data_feed.sql`: `feed_sources`, `feed_rounds` (one running per source, by a partial unique index) and `feed_items` (the last accepted data per item, without its `ignoreInDiff` paths, as jsonb)
+- `20261201120000_add_operation_retry.sql`: nullable `retry_attempts`, `last_error` and `next_attempt_at` on `operations`, the stored state of a transient retry
 
 Migrations run automatically on startup via goose.
 

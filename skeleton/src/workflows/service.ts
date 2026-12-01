@@ -222,6 +222,9 @@ export interface TransientRetryOptions {
   /** Retries stop this long after the operation was first recorded (its created_at),
    *  so a restart does not reset the budget. Default 10 minutes. */
   deadlineMs?: number;
+  /** Deadline per proxied method name, overriding `deadlineMs`, e.g. short for hold
+   *  and release, long for createAsset. */
+  byMethod?: Record<string, number>;
   /** First wait between attempts, doubled each time. Default 1 s. */
   initialDelayMs?: number;
   /** Longest wait between attempts. Default 60 s. */
@@ -235,23 +238,49 @@ export interface ServiceProxyOptions {
 export const DEFAULT_TRANSIENT_DEADLINE_MS = 10 * 60_000;
 const DEFAULT_TRANSIENT_INITIAL_DELAY_MS = 1_000;
 const DEFAULT_TRANSIENT_MAX_DELAY_MS = 60_000;
+/** Each wait is spread by this fraction either way, so operations that failed together
+ *  don't all hit a recovering ledger at the same moment. */
+const JITTER = 0.2;
 
-type TransientRetry = Required<TransientRetryOptions>;
+interface TransientRetry {
+  deadlineMs: (method: string) => number;
+  initialDelayMs: number;
+  maxDelayMs: number;
+}
 
-const transientRetryOf = (options: TransientRetryOptions = {}): TransientRetry => ({
-  deadlineMs: options.deadlineMs ?? DEFAULT_TRANSIENT_DEADLINE_MS,
-  initialDelayMs: options.initialDelayMs ?? DEFAULT_TRANSIENT_INITIAL_DELAY_MS,
-  maxDelayMs: options.maxDelayMs ?? DEFAULT_TRANSIENT_MAX_DELAY_MS,
-});
+const transientRetryOf = (options: TransientRetryOptions = {}): TransientRetry => {
+  const deadlineMs = options.deadlineMs ?? DEFAULT_TRANSIENT_DEADLINE_MS;
+  const byMethod = options.byMethod ?? {};
+  return {
+    deadlineMs: (method) => (Object.prototype.hasOwnProperty.call(byMethod, method) ? byMethod[method] : deadlineMs),
+    initialDelayMs: options.initialDelayMs ?? DEFAULT_TRANSIENT_INITIAL_DELAY_MS,
+    maxDelayMs: options.maxDelayMs ?? DEFAULT_TRANSIENT_MAX_DELAY_MS,
+  };
+};
+
+/** `ms` spread uniformly by ±20%. */
+export const jittered = (ms: number, random: () => number = Math.random): number => ms * (1 - JITTER + 2 * JITTER * random());
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error)) || String(error);
+
+/** The stored retry state of a transient failure. Best effort: a failed write is logged,
+ *  the retry goes on. Storage without `recordRetry` (a test double) is skipped. */
+async function recordRetry(storage: WorkflowStorage, cid: string, attempts: number, lastError: string, nextAttemptAt: Date): Promise<void> {
+  if (typeof storage.recordRetry !== 'function') return;
+  try {
+    await storage.recordRetry(cid, attempts, lastError, nextAttemptAt);
+  } catch (err) {
+    logger.warning('Failed to record operation retry', { cid, ...describeError(err) });
+  }
+}
 
 /**
  * Run the method until it gives an answer, then finalize it (persist + callback).
  *
  * A transient throw (`isTransient`) means nothing reached the ledger, so the operation
- * stays in_progress and the same (method, inputs) runs again with backoff. Past the
- * deadline, counted from the row's created_at, it fails with
+ * stays in_progress and the same (method, inputs) runs again with jittered backoff; each
+ * failure is logged and stored on the row (retry_attempts, last_error, next_attempt_at).
+ * Past the method's deadline, counted from the row's created_at, it fails with
  * `ErrorCodes.LedgerOperatorActionRequired` and the last message. A `BusinessError`
  * fails at once with its own code; any other throw fails at once with code 1.
  */
@@ -259,32 +288,40 @@ async function executeAndFinalize(
   method: Function,
   args: any[],
   methodName: string,
-  cid: string,
-  createdAt: Date | undefined,
+  row: Pick<StorageOperation, 'cid' | 'created_at' | 'retry_attempts'>,
   opMetadata: OperationMetadata | undefined,
   storage: WorkflowStorage,
   finP2PClient: FinP2PClient | undefined,
   retry: TransientRetry,
 ): Promise<void> {
-  const deadline = (createdAt instanceof Date ? createdAt.getTime() : Date.now()) + retry.deadlineMs;
+  const { cid } = row;
+  const deadline = (row.created_at instanceof Date ? row.created_at.getTime() : Date.now()) + retry.deadlineMs(methodName);
+  let attempts = row.retry_attempts ?? 0;
   let delay = retry.initialDelayMs;
-  for (let attempt = 1; ; attempt++) {
+  for (;;) {
     try {
       const outputs: OperationStatus = await method(...args);
       await finalize(storage, finP2PClient, cid, dbStatus(outputs), nameMoveDestination(methodName, args, outputs));
       return;
     } catch (error: any) {
       if (isTransient(error)) {
+        attempts++;
         const left = deadline - Date.now();
         if (left > 0) {
-          const wait = Math.min(delay, left);
-          logger.warning('Operation failed transiently, retrying', { method: methodName, cid, attempt, retryInMs: wait, ...describeError(error) });
+          const wait = Math.max(0, Math.min(jittered(delay), left));
+          logger.warning('Operation failed transiently, retrying', {
+            method: methodName, cid, attempt: attempts, retryInMs: Math.round(wait), reason: messageOf(error), ...describeError(error),
+          });
+          await recordRetry(storage, cid, attempts, messageOf(error), new Date(Date.now() + wait));
           await sleep(wait);
           delay = Math.min(delay * 2, retry.maxDelayMs);
           continue;
         }
-        logger.error('Operation still failing transiently past its retry deadline', { method: methodName, cid, attempt, ...describeError(error) });
+        logger.error('Operation still failing transiently past its retry deadline', {
+          method: methodName, cid, attempt: attempts, reason: messageOf(error), ...describeError(error),
+        });
         const message = `the ledger cannot complete this until an operator acts: ${messageOf(error)}`;
+        await recordRetry(storage, cid, attempts, messageOf(error), new Date());
         await finalize(storage, finP2PClient, cid, 'failed',
           wrappedResponse(methodName, opMetadata, [cid, ErrorCodes.LedgerOperatorActionRequired, message]));
         return;
@@ -343,7 +380,7 @@ export const createServiceProxyWith = (options: ServiceProxyOptions) => <T exten
       return;
     }
     for (const op of operations) {
-      executeAndFinalize(method, rehydrateInputs(op.inputs), op.method, op.cid, op.created_at, opMetadata, storage, finP2PClient, retry);
+      executeAndFinalize(method, rehydrateInputs(op.inputs), op.method, op, opMetadata, storage, finP2PClient, retry);
     }
   })));
 
@@ -396,7 +433,7 @@ export const createServiceProxyWith = (options: ServiceProxyOptions) => <T exten
         // Fire-and-forget: execute in background, finalize handles errors
         executeAndFinalize(
           originalMethod.bind(this === receiver ? target : this),
-          args, String(prop), correlationId, storageOperation.created_at, opMetadata, storage, finP2PClient, retry,
+          args, String(prop), { ...storageOperation, cid: correlationId }, opMetadata, storage, finP2PClient, retry,
         );
 
         return pendingPlaceholder;
