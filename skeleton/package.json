@@ -13,12 +13,19 @@
     "./plugin": {
       "types": "./dist/plugin.d.ts",
       "default": "./dist/plugin.js"
+    },
+    "./durable": {
+      "types": "./dist/durable.d.ts",
+      "default": "./dist/durable.js"
     }
   },
   "typesVersions": {
     "*": {
       "plugin": [
         "dist/plugin.d.ts"
+      ],
+      "durable": [
+        "dist/durable.d.ts"
       ]
     }
   },

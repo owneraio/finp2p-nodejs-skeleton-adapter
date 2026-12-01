@@ -41,10 +41,15 @@ export class TransientError extends Error {
 
   readonly cause?: unknown;
 
-  constructor(message: string, options?: { cause?: unknown }) {
+  /** The shortest wait before the next attempt, e.g. a 429's Retry-After. The
+   *  proxy waits the longer of this and its own backoff. */
+  readonly retryAfterMs?: number;
+
+  constructor(message: string, options?: { cause?: unknown; retryAfterMs?: number }) {
     super(message);
     this.name = 'TransientError';
     if (options && 'cause' in options) this.cause = options.cause;
+    if (options?.retryAfterMs !== undefined) this.retryAfterMs = options.retryAfterMs;
   }
 }
 
