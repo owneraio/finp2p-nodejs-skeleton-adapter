@@ -7,7 +7,7 @@ import {
   successfulReceiptOperation,
 } from '../../src/models';
 import { setTimeout as setTimeoutPromise } from 'node:timers/promises';
-import { createServiceProxyWith, jittered, migrateIfNeeded, WorkflowStorage } from '../../src/workflows';
+import { closeServiceProxy, createServiceProxyWith, jittered, migrateIfNeeded, WorkflowStorage } from '../../src/workflows';
 import { errorHandler } from '../../src/routes/errors';
 import { FinP2PClient } from '@owneraio/finp2p-client';
 import { MockFinP2PServer } from '../support/mock-finp2p-server';
@@ -202,5 +202,151 @@ describe('proxied transient failure', () => {
     expect(plain.outputs.error.message).toBe('Error: bug');
     await setTimeoutPromise(200);
     expect(calls).toEqual({ business: 1, plain: 1 });
+  });
+});
+
+describe('a proxy replaced by another (an adapter rebuilt on new settings)', () => {
+  let container = { connectionString: '', storageUser: '', cleanup: () => Promise.resolve() };
+  let storage: WorkflowStorage;
+  let pool: Pool;
+
+  beforeEach(async () => {
+    // @ts-ignore
+    container = await global.startPostgresContainer();
+    await migrateIfNeeded({
+      connectionString: container.connectionString,
+      // @ts-ignore
+      gooseExecutablePath: await global.whichGoose(),
+      migrationListTableName: 'finp2p_nodejs_skeleton_migrations',
+      storageUser: container.storageUser,
+      schemaName: 'ledger_adapter',
+    });
+    pool = new Pool({ connectionString: container.connectionString });
+    storage = new WorkflowStorage(pool, 'ledger_adapter');
+  });
+
+  afterEach(async () => {
+    await pool.end();
+    await container.cleanup();
+  });
+
+  const until = async (check: () => boolean, timeoutMs = 5_000) => {
+    const start = Date.now();
+    while (!check()) {
+      if (Date.now() - start > timeoutMs) throw new Error('condition not met in time');
+      await setTimeoutPromise(10);
+    }
+  };
+
+  test('close stops the old retries, the row stays pending, and the new proxy finishes it once', async () => {
+    let oldCalls = 0;
+    let newCalls = 0;
+    const oldService = { async hold(..._a: any[]): Promise<OperationStatus> { oldCalls++; throw new TransientError('down'); } };
+    const newService = { async hold(..._a: any[]): Promise<OperationStatus> { newCalls++; return successfulReceiptOperation(receipt('after-close')); } };
+    const old = fast(60_000)(() => Promise.resolve(), storage, finP2PClient, oldService, 'hold');
+    const { correlationId: cid } = (await old.hold('idem-replaced', 'a')) as any;
+    await until(() => oldCalls >= 2);
+
+    await closeServiceProxy(old);
+    const stoppedAt = oldCalls;
+    expect((await storage.getOperationByCid(cid))?.status).toBe('in_progress');
+    await expect(old.hold('idem-other', 'a')).rejects.toThrow('closed service proxy');
+
+    fast(60_000)(() => Promise.resolve(), storage, finP2PClient, newService, 'hold');
+    const done = await waitForStatus(storage, cid, 'succeeded');
+    expect(done.outputs.receipt.id).toBe('after-close');
+    await setTimeoutPromise(200);
+    expect(oldCalls).toBe(stoppedAt);
+    expect(newCalls).toBe(1);
+  });
+
+  test('the new proxy keeps the deadline from the first request', async () => {
+    const old = fast(400)(() => Promise.resolve(), storage, finP2PClient,
+      { async hold(..._a: any[]): Promise<OperationStatus> { throw new TransientError('down'); } }, 'hold');
+    const { correlationId: cid } = (await old.hold('idem-deadline')) as any;
+    await setTimeoutPromise(100);
+    await closeServiceProxy(old);
+    let newCalls = 0;
+    fast(400)(() => Promise.resolve(), storage, finP2PClient,
+      { async hold(..._a: any[]): Promise<OperationStatus> { newCalls++; throw new TransientError('still down'); } }, 'hold');
+    const failed = await waitForStatus(storage, cid, 'failed');
+    expect(failed.outputs.error.code).toBe(7312);
+    const created = (await storage.getOperationByCid(cid))!.created_at as Date;
+    expect(Date.now() - created.getTime()).toBeLessThan(2_000);
+    expect(newCalls).toBeGreaterThan(0);
+  });
+
+  test('an attempt running at close finalizes its answer, and the new proxy does not run the row again', async () => {
+    let release!: (s: OperationStatus) => void;
+    let oldCalls = 0;
+    let newCalls = 0;
+    const old = fast(60_000)(() => Promise.resolve(), storage, finP2PClient, {
+      hold(..._a: any[]): Promise<OperationStatus> { oldCalls++; return new Promise(r => { release = r; }); },
+    }, 'hold');
+    const { correlationId: cid } = (await old.hold('idem-inflight')) as any;
+    await until(() => oldCalls === 1);
+
+    let closed = false;
+    const closing = closeServiceProxy(old).then(() => { closed = true; });
+    // The new proxy starts before the old one has finished closing.
+    fast(60_000)(() => Promise.resolve(), storage, finP2PClient,
+      { async hold(..._a: any[]): Promise<OperationStatus> { newCalls++; return successfulReceiptOperation(receipt('second')); } }, 'hold');
+    await setTimeoutPromise(200);
+    expect(closed).toBe(false);
+    expect(newCalls).toBe(0);
+
+    release(successfulReceiptOperation(receipt('first')));
+    await closing;
+    const done = await waitForStatus(storage, cid, 'succeeded');
+    expect(done.outputs.receipt.id).toBe('first');
+    await setTimeoutPromise(300);
+    expect(newCalls).toBe(0);
+  });
+
+  test('an attempt running at close that fails transiently is not retried by the old proxy; the new one runs it', async () => {
+    let fail!: (e: unknown) => void;
+    let oldCalls = 0;
+    let newCalls = 0;
+    const old = fast(60_000)(() => Promise.resolve(), storage, finP2PClient, {
+      hold(..._a: any[]): Promise<OperationStatus> { oldCalls++; return new Promise((_r, j) => { fail = j; }); },
+    }, 'hold');
+    const { correlationId: cid } = (await old.hold('idem-inflight-transient')) as any;
+    await until(() => oldCalls === 1);
+
+    const closing = closeServiceProxy(old);
+    fast(60_000)(() => Promise.resolve(), storage, finP2PClient,
+      { async hold(..._a: any[]): Promise<OperationStatus> { newCalls++; return successfulReceiptOperation(receipt('by-new')); } }, 'hold');
+    fail(new TransientError('no answer'));
+    await closing;
+    const done = await waitForStatus(storage, cid, 'succeeded');
+    expect(done.outputs.receipt.id).toBe('by-new');
+    expect(oldCalls).toBe(1);
+    expect(newCalls).toBe(1);
+  });
+
+  test('a duplicate request while retrying gets the same operation, with no second run', async () => {
+    let calls = 0;
+    const proxy = fast(60_000)(() => Promise.resolve(), storage, finP2PClient, {
+      async hold(..._a: any[]): Promise<OperationStatus> {
+        calls++;
+        if (calls <= 3) throw new TransientError('down');
+        return successfulReceiptOperation(receipt('once'));
+      },
+    }, 'hold');
+    const first: any = await proxy.hold('idem-dup', 'a');
+    await until(() => calls >= 1);
+    const second: any = await proxy.hold('idem-dup', 'a');
+    expect(second.correlationId).toBe(first.correlationId);
+    await waitForStatus(storage, first.correlationId, 'succeeded');
+    await setTimeoutPromise(300);
+    expect(calls).toBe(4);
+    const third: any = await proxy.hold('idem-dup', 'a');
+    expect(third.receipt?.id ?? third.outputs?.receipt?.id).toBe('once');
+  });
+
+  test('closing a proxy that never ran anything resolves at once', async () => {
+    const proxy = fast()(() => Promise.resolve(), storage, finP2PClient, { async hold(..._a: any[]): Promise<OperationStatus> { return successfulReceiptOperation(receipt('x')); } }, 'hold');
+    await closeServiceProxy(proxy);
+    await closeServiceProxy({});
   });
 });

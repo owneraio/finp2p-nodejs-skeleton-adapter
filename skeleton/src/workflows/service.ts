@@ -261,6 +261,10 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
  * deadline, counted from the row's created_at, it fails with
  * `ErrorCodes.LedgerOperatorActionRequired` and the last message. A `BusinessError`
  * fails at once with its own code; any other throw fails at once with code 1.
+ *
+ * Once `stop` is aborted (the proxy was closed) no new attempt starts: the operation
+ * stays in_progress for whoever serves it next. An attempt already running still
+ * finalizes the answer it gives, unless that answer is transient.
  */
 async function executeAndFinalize(
   method: Function,
@@ -272,10 +276,12 @@ async function executeAndFinalize(
   storage: WorkflowStorage,
   finP2PClient: FinP2PClient | undefined,
   retry: TransientRetry,
+  stop: AbortSignal,
 ): Promise<void> {
   const deadline = (createdAt instanceof Date ? createdAt.getTime() : Date.now()) + retry.deadlineMs;
   let delay = retry.initialDelayMs;
   for (let attempt = 1; ; attempt++) {
+    if (stop.aborted) return;
     try {
       const outputs: OperationStatus = await method(...args);
       await finalize(storage, finP2PClient, cid, dbStatus(outputs), nameMoveDestination(methodName, args, outputs));
@@ -284,11 +290,16 @@ async function executeAndFinalize(
       if (isTransient(error)) {
         const left = deadline - Date.now();
         if (left > 0) {
+          if (stop.aborted) return;
           const wait = Math.max(0, Math.min(jittered(delay), left));
           logger.warning('Operation failed transiently, retrying', {
             method: methodName, cid, attempt, retryInMs: Math.round(wait), reason: messageOf(error), ...describeError(error),
           });
-          await sleep(wait);
+          try {
+            await sleep(wait, undefined, { signal: stop });
+          } catch {
+            return;
+          }
           delay = Math.min(delay * 2, retry.maxDelayMs);
           continue;
         }
@@ -327,6 +338,61 @@ const rehydrateInputs = (inputs: any): any => {
   return Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, rehydrateInputs(v)]));
 };
 
+/** What a proxy is running, so `closeServiceProxy` can stop it and wait for it. */
+interface ProxyRuns {
+  ready: Promise<unknown>;
+  stop: AbortController;
+  running: Set<Promise<void>>;
+}
+
+const runsOf = new WeakMap<object, ProxyRuns>();
+
+/**
+ * The run of each operation in this process, by cid, and the proxy that runs it. A proxy
+ * that replaced a closed one may replay a row while the closed one's last attempt is still
+ * ending: its run waits for that attempt, then runs only if the row is still in_progress,
+ * so one operation never runs twice at once. A proxy dropped without being closed is
+ * taken as gone, as after a process stopped.
+ */
+const runOf = new Map<string, { run: Promise<void>; by: ProxyRuns }>();
+
+function startRun(cid: string, storage: WorkflowStorage, runs: ProxyRuns, execute: () => Promise<void>): void {
+  const before = runOf.get(cid);
+  const waitFor = before && before.by !== runs && before.by.stop.signal.aborted ? before.run : undefined;
+  const run: Promise<void> = (async () => {
+    if (waitFor) {
+      await waitFor;
+      if (runs.stop.signal.aborted) return;
+      const row = await storage.getOperationByCid(cid);
+      if (row?.status !== 'in_progress') return;
+    }
+    await execute();
+  })()
+    .catch((error) => logger.error('Operation run failed', { cid, ...describeError(error) }))
+    .finally(() => {
+      if (runOf.get(cid)?.run === run) runOf.delete(cid);
+      runs.running.delete(run);
+    });
+  runOf.set(cid, { run, by: runs });
+  runs.running.add(run);
+}
+
+/**
+ * Stop a proxy from `createServiceProxy`/`createServiceProxyWith` before another one
+ * takes its place (an adapter rebuilt on new settings). Waiting retries stop at once and
+ * their operations stay in_progress, for the next proxy to replay with their original
+ * deadlines. An attempt already running is waited for, and its answer is finalized
+ * unless it is transient. Calls after this are refused. Resolves when nothing of this
+ * proxy runs any more.
+ */
+export async function closeServiceProxy(proxy: object): Promise<void> {
+  const runs = runsOf.get(proxy);
+  if (!runs) return;
+  runs.stop.abort();
+  await runs.ready.catch(() => undefined);
+  while (runs.running.size) await Promise.all([...runs.running]);
+}
+
 /** `createServiceProxy` with options, e.g. `createServiceProxyWith({ transientRetry: { deadlineMs } })(...)`. */
 export const createServiceProxyWith = (options: ServiceProxyOptions) => <T extends object>(
   migrationJob: () => Promise<void>,
@@ -337,6 +403,8 @@ export const createServiceProxyWith = (options: ServiceProxyOptions) => <T exten
 ): T => {
   const retry = transientRetryOf(options.transientRetry);
   const opMetadata: OperationMetadata | undefined = finP2PClient ? { responseStrategy: 'callback' } : undefined;
+  const stop = new AbortController();
+  const running = new Set<Promise<void>>();
 
   // Wait for migrations, then replay pending operations (crash recovery). `ready` waits
   // until the pending rows are read (not until they finish), so a live call can't save
@@ -353,14 +421,18 @@ export const createServiceProxyWith = (options: ServiceProxyOptions) => <T exten
       logger.error('Failed to fetch pending operations', { error });
       return;
     }
+    if (stop.signal.aborted) return;
     for (const op of operations) {
-      executeAndFinalize(method, rehydrateInputs(op.inputs), op.method, op.cid, op.created_at, opMetadata, storage, finP2PClient, retry);
+      startRun(op.cid, storage, runs, () => executeAndFinalize(
+        method, rehydrateInputs(op.inputs), op.method, op.cid, op.created_at, opMetadata, storage, finP2PClient, retry, stop.signal,
+      ));
     }
   })));
+  const runs: ProxyRuns = { ready, stop, running };
 
   const getOperationStatusMethod: keyof CommonService = 'operationStatus';
 
-  return new Proxy(service, {
+  const proxy = new Proxy(service, {
     get(target: T, prop: string | symbol, receiver: any) {
       if (String(prop) === getOperationStatusMethod) {
         return async function (this: any, ...args: any[]) {
@@ -388,6 +460,7 @@ export const createServiceProxyWith = (options: ServiceProxyOptions) => <T exten
       }
       return async function (this: any, ...args: any[]) {
         await ready;
+        if (stop.signal.aborted) throw new Error(`${String(prop)} was called on a closed service proxy`);
 
         const correlationId = generateCid();
         const pendingPlaceholder = wrappedResponse(String(prop), opMetadata, [correlationId]);
@@ -405,15 +478,17 @@ export const createServiceProxyWith = (options: ServiceProxyOptions) => <T exten
         }
 
         // Fire-and-forget: execute in background, finalize handles errors
-        executeAndFinalize(
-          originalMethod.bind(this === receiver ? target : this),
-          args, String(prop), correlationId, storageOperation.created_at, opMetadata, storage, finP2PClient, retry,
-        );
+        const bound = originalMethod.bind(this === receiver ? target : this);
+        startRun(correlationId, storage, runs, () => executeAndFinalize(
+          bound, args, String(prop), correlationId, storageOperation.created_at, opMetadata, storage, finP2PClient, retry, stop.signal,
+        ));
 
         return pendingPlaceholder;
       };
     },
   });
+  runsOf.set(proxy, runs);
+  return proxy;
 };
 
 export function createServiceProxy<T extends object>(

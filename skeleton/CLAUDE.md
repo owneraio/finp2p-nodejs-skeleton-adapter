@@ -123,6 +123,8 @@ Provides **idempotent async operation persistence** backed by PostgreSQL:
   - **Anything else**: fails at once with code 1, as before.
 
   Set the retry with `createServiceProxyWith({ transientRetry: { deadlineMs } })(...)`; `createServiceProxy` uses the defaults. On a sync route, a transient throw answers 503 (`routes/errors.ts`), so the router retries under the same idempotency key.
+
+  An adapter that builds a new proxy in the same process (new settings) calls `closeServiceProxy(oldProxy)` first and awaits it. Waiting retries stop at once and their rows stay `in_progress`, so the new proxy replays them with their original deadlines. An attempt still running is waited for, and its answer is finalized unless it is transient. If the new proxy replays a row while a closed proxy's attempt is still ending, it waits for that attempt and runs the row only if it is still `in_progress`, so an operation never runs twice at once. Calls on a closed proxy are refused.
 - **`migrator.ts`** &mdash; Runs database migrations using [goose](https://github.com/pressly/goose) (Go-based migration tool). Migrations are in `migrations/*.sql`.
 
 ### Service defaults (`src/services/`)
