@@ -398,7 +398,7 @@ export type ContractCapability = {
 };
 
 export type InstructionCapability = {
-  instruction: string;
+  instructionType: string;
   /** the contracts the instruction can run through; absent or empty when it is native only */
   contracts?: ContractCapability[];
   /**

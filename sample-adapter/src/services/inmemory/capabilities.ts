@@ -15,19 +15,19 @@ export const INSTRUCTION_SWAP = 'INSTRUCTION_SWAP';
  */
 export const sampleCapabilities = (): InstructionCapability[] => [
   {
-    instruction: INSTRUCTION_TRANSFER,
+    instructionType: INSTRUCTION_TRANSFER,
     native: true,
     contracts: [
       { address: 'inmemory:mock:transfer-gate', addressFormat: 'caip10', restrictions: { minAmount: '1' } },
       { address: 'https://gate.sample.example/transfer', addressFormat: 'url' },
     ],
   },
-  { instruction: INSTRUCTION_ISSUE, native: true },
-  { instruction: INSTRUCTION_REDEEM, native: true },
-  { instruction: INSTRUCTION_HOLD, native: true },
-  { instruction: INSTRUCTION_RELEASE, native: true },
-  { instruction: INSTRUCTION_REVERT_HOLD, native: true },
-  { instruction: INSTRUCTION_SWAP, native: true },
+  { instructionType: INSTRUCTION_ISSUE, native: true },
+  { instructionType: INSTRUCTION_REDEEM, native: true },
+  { instructionType: INSTRUCTION_HOLD, native: true },
+  { instructionType: INSTRUCTION_RELEASE, native: true },
+  { instructionType: INSTRUCTION_REVERT_HOLD, native: true },
+  { instructionType: INSTRUCTION_SWAP, native: true },
 ];
 
 /**
@@ -38,12 +38,12 @@ export const contractRefusal = (
   capabilities: InstructionCapability[], instruction: string, exCtx: ExecutionContext | undefined,
 ): string | undefined => {
   if (exCtx?.contract === undefined) {
-    return capabilities.some((c) => c.instruction === instruction && c.native === true)
+    return capabilities.some((c) => c.instructionType === instruction && c.native === true)
       ? undefined
       : `${instruction} needs a contract, it is not native`;
   }
   const { contract, contractFormat } = exCtx;
-  const listed = capabilities.some((c) => c.instruction === instruction
+  const listed = capabilities.some((c) => c.instructionType === instruction
     && c.contracts?.some((k) => sameContract(k, { address: contract, addressFormat: contractFormat ?? k.addressFormat })));
   return listed ? undefined : `contract ${contract} is not listed for ${instruction}`;
 };

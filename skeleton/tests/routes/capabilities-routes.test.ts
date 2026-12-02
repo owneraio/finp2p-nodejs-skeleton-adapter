@@ -16,22 +16,22 @@ const body = {
 
 const listed: InstructionCapability[] = [
   {
-    instruction: 'INSTRUCTION_TRANSFER',
+    instructionType: 'INSTRUCTION_TRANSFER',
     native: true,
     contracts: [{ address: CAIP10, addressFormat: 'caip10', restrictions: { minAmount: '1' } }, { address: 'custody-api', addressFormat: 'opaque' }],
   },
-  { instruction: 'INSTRUCTION_ISSUE', native: true },
-  { instruction: 'INSTRUCTION_SWAP', contracts: [{ address: CAIP10, addressFormat: 'caip10' }] },
+  { instructionType: 'INSTRUCTION_ISSUE', native: true },
+  { instructionType: 'INSTRUCTION_SWAP', contracts: [{ address: CAIP10, addressFormat: 'caip10' }] },
 ];
 
 const expectedListed = [
   {
-    instruction: 'INSTRUCTION_TRANSFER',
+    instructionType: 'INSTRUCTION_TRANSFER',
     native: true,
     contracts: [{ address: CAIP10, addressFormat: 'caip10', restrictions: { minAmount: '1' } }, { address: 'custody-api', addressFormat: 'opaque' }],
   },
-  { instruction: 'INSTRUCTION_ISSUE', native: true },
-  { instruction: 'INSTRUCTION_SWAP', native: false, contracts: [{ address: CAIP10, addressFormat: 'caip10' }] },
+  { instructionType: 'INSTRUCTION_ISSUE', native: true },
+  { instructionType: 'INSTRUCTION_SWAP', native: false, contracts: [{ address: CAIP10, addressFormat: 'caip10' }] },
 ];
 
 const unused = {} as any;

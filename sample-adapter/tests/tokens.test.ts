@@ -57,10 +57,10 @@ describe('the sample capabilities', () => {
     const capabilities = await new TokenServiceImpl(storage, undefined).getCapabilities(asset);
 
     expect(capabilities.length).toBeGreaterThan(0);
-    for (const { instruction, native, contracts } of capabilities) {
+    for (const { instructionType, native, contracts } of capabilities) {
       expect(native === true || (contracts ?? []).length > 0).toBe(true);
       expect(native).toBe(true);
-      expect(contracts?.length ?? 0).toBe(instruction === 'INSTRUCTION_TRANSFER' ? 2 : 0);
+      expect(contracts?.length ?? 0).toBe(instructionType === 'INSTRUCTION_TRANSFER' ? 2 : 0);
     }
   });
 });
@@ -68,9 +68,9 @@ describe('the sample capabilities', () => {
 describe('contractRefusal', () => {
   const listed = { address: GATE, addressFormat: 'caip10' as const };
   const capabilities: InstructionCapability[] = [
-    { instruction: 'INSTRUCTION_TRANSFER', native: true, contracts: [listed] },
-    { instruction: 'INSTRUCTION_SWAP', contracts: [listed] },
-    { instruction: 'INSTRUCTION_HOLD', native: false, contracts: [listed] },
+    { instructionType: 'INSTRUCTION_TRANSFER', native: true, contracts: [listed] },
+    { instructionType: 'INSTRUCTION_SWAP', contracts: [listed] },
+    { instructionType: 'INSTRUCTION_HOLD', native: false, contracts: [listed] },
   ];
   const ctx = (contract?: string, contractFormat?: ExecutionContext['contractFormat']): ExecutionContext =>
     ({ planId: 'plan-1', sequence: 1, ...(contract !== undefined ? { contract } : {}), ...(contractFormat !== undefined ? { contractFormat } : {}) });

@@ -1510,11 +1510,11 @@ components:
     instructionCapabilities:
       type: 'object'
       description: 'One instruction the asset supports on its ledger, the contracts it can run through and whether it can run natively. An instruction sets `native` or lists at least one contract; the router refuses the list otherwise, with error 7361.'
-      required: ['instruction']
+      required: ['instructionType']
       properties:
-        instruction:
+        instructionType:
           type: 'string'
-          description: 'Instruction capability id. This is a string on purpose, so that the router can reject an invalid list with its own error instead of failing to decode the response. The valid ids are INSTRUCTION_HOLD, INSTRUCTION_TRANSFER, INSTRUCTION_RELEASE, INSTRUCTION_ISSUE, INSTRUCTION_REVERT_HOLD, INSTRUCTION_REDEEM, INSTRUCTION_MOVE and INSTRUCTION_SWAP. Any other value, and INSTRUCTION_AWAIT (a router step), makes the capability list invalid, and the router answers error 7361.'
+          description: 'The instruction type. This is a string on purpose, so that the router can reject an invalid list with its own error instead of failing to decode the response. The valid values are INSTRUCTION_HOLD, INSTRUCTION_TRANSFER, INSTRUCTION_RELEASE, INSTRUCTION_ISSUE, INSTRUCTION_REVERT_HOLD, INSTRUCTION_REDEEM, INSTRUCTION_MOVE and INSTRUCTION_SWAP. Any other value, and INSTRUCTION_AWAIT (a router step), makes the capability list invalid, and the router answers error 7361.'
           pattern: '.*\S.*'
           x-autoMinLength: true
         contracts:

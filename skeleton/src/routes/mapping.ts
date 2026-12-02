@@ -354,8 +354,8 @@ export const ledgerReferenceOptToAPI = (reference: LedgerReference | undefined):
 
 export const capabilitiesToAPI = (
   list: InstructionCapability[],
-): components['schemas']['instructionCapabilities'][] => list.map(({ instruction, contracts, native }) => ({
-  instruction,
+): components['schemas']['instructionCapabilities'][] => list.map(({ instructionType, contracts, native }) => ({
+  instructionType,
   native: native === true,
   ...(contracts !== undefined ? {
     contracts: contracts.map(({ address, addressFormat, restrictions }) => ({

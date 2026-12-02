@@ -15,9 +15,9 @@ import {
 type Capabilities = LedgerAPI['schemas']['instructionCapabilities'][];
 type Contract = LedgerAPI['schemas']['contractCapability'];
 
-// The ids the API accepts (the instructionCapability id description); the router refuses any other,
+// The values the API accepts for instructionType; the router refuses any other,
 // including INSTRUCTION_UNSPECIFIED and the router step INSTRUCTION_AWAIT.
-const INSTRUCTION_IDS = [
+const INSTRUCTION_TYPES = [
   'INSTRUCTION_HOLD', 'INSTRUCTION_TRANSFER', 'INSTRUCTION_RELEASE', 'INSTRUCTION_ISSUE',
   'INSTRUCTION_REVERT_HOLD', 'INSTRUCTION_REDEEM', 'INSTRUCTION_MOVE', 'INSTRUCTION_SWAP',
 ];
@@ -33,10 +33,10 @@ const contractKey = (contract: Contract) => `${contract.addressFormat}|${compara
 
 /** Asserts a capability list follows the adapter API: ids, native or a contract, contract addresses and formats, limits. */
 const expectValidCapabilities = (capabilities: Capabilities) => {
-  const instructions = capabilities.map(({ instruction }) => instruction);
+  const instructions = capabilities.map(({ instructionType }) => instructionType);
   expect(new Set(instructions).size).toBe(instructions.length);
-  for (const { instruction, contracts, native } of capabilities) {
-    expect(INSTRUCTION_IDS).toContain(instruction);
+  for (const { instructionType, contracts, native } of capabilities) {
+    expect(INSTRUCTION_TYPES).toContain(instructionType);
     // the router refuses an instruction that is neither native nor lists a contract
     expect([undefined, true, false]).toContain(native);
     expect(native === true || (contracts ?? []).length > 0).toBe(true);
@@ -58,8 +58,8 @@ const expectValidCapabilities = (capabilities: Capabilities) => {
 };
 
 /** Capabilities with every address in its normalized form, as the router would compare two lists. */
-const normalized = (capabilities: Capabilities) => capabilities.map(({ instruction, contracts, native }) => ({
-  instruction,
+const normalized = (capabilities: Capabilities) => capabilities.map(({ instructionType, contracts, native }) => ({
+  instructionType,
   native: native === true,
   contracts: contracts?.map((contract) => ({
     ...contract, address: comparable(contract),
@@ -111,7 +111,7 @@ export function capabilitiesTests(ledger?: Partial<LedgerProfile>, options?: Cap
     };
 
     const transferContracts = (capabilities: Capabilities): Contract[] =>
-      capabilities.find(({ instruction }) => instruction === TRANSFER)?.contracts ?? [];
+      capabilities.find(({ instructionType }) => instructionType === TRANSFER)?.contracts ?? [];
 
     /** The first TRANSFER contract whose limits admit the amount the tests send, compared as exact decimals. */
     const transferContract = (capabilities: Capabilities): Contract => {
@@ -241,7 +241,7 @@ export function capabilitiesTests(ledger?: Partial<LedgerProfile>, options?: Cap
     test('a transfer with no contract is refused without moving funds when TRANSFER is not native', async () => {
       const setup = await setupTransfer();
       const { seller, buyer, asset, capabilities } = setup;
-      const entry = capabilities.find(({ instruction }) => instruction === TRANSFER);
+      const entry = capabilities.find(({ instructionType }) => instructionType === TRANSFER);
       if (entry?.native === true) {
         // the adapter runs TRANSFER natively; the next test covers that case
         return;
@@ -258,7 +258,7 @@ export function capabilitiesTests(ledger?: Partial<LedgerProfile>, options?: Cap
     test('a transfer with no contract executes and moves the funds when TRANSFER is native', async () => {
       const setup = await setupTransfer();
       const { seller, buyer, asset, capabilities } = setup;
-      const entry = capabilities.find(({ instruction }) => instruction === TRANSFER);
+      const entry = capabilities.find(({ instructionType }) => instructionType === TRANSFER);
       if (entry?.native !== true) {
         // the adapter does not mark TRANSFER native; the previous test covers that case
         return;
