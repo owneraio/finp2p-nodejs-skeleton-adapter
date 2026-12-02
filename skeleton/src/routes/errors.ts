@@ -6,6 +6,7 @@ import {
   AccountNotFoundError,
   AssetNotFoundError,
   BusinessError,
+  isTransient,
   NotSupportedError,
   ValidationError,
 } from '../models';
@@ -63,6 +64,10 @@ export const errorHandler = (err: any, req: Request, res: Response, next: NextFu
   } else if (err instanceof BusinessError) {
     const { code, message } = err;
     return res.status(200).json(failureResponse(code, message));
+  } else if (isTransient(err)) {
+    // Nothing reached the ledger: 503 so the router retries the call under the same idempotency key.
+    logger.warning('Transient failure, answering 503:', err);
+    return res.status(503).json(failureResponse(0, (err as Error).message || 'Service Unavailable'));
   }
 
   if (isErrorWithStatusAndMessage(err)) {

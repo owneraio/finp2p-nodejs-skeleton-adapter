@@ -20,6 +20,40 @@ export class BusinessError extends Error {
 
 }
 
+/** Error codes the skeleton itself puts on a failed operation. */
+export const ErrorCodes = {
+  /** The ledger cannot complete the operation until an operator acts. Used when a
+   *  transient failure outlives the retry deadline. Mirrors the router's proposed
+   *  LedgerOperatorActionRequiredErr until owneraio/pkg/errorcodes defines it. */
+  LedgerOperatorActionRequired: 7312,
+} as const;
+
+/**
+ * The ledger call never went through (nothing was submitted), so running the same
+ * operation again is safe. A proxied operation that throws this stays pending and is
+ * re-run with backoff until the retry deadline; a sync call answers 503 so the router
+ * retries it. Only throw it when the plugin knows nothing was sent: an outcome that is
+ * unknown is not transient.
+ */
+export class TransientError extends Error {
+
+  readonly transient = true;
+
+  readonly cause?: unknown;
+
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message);
+    this.name = 'TransientError';
+    if (options && 'cause' in options) this.cause = options.cause;
+  }
+}
+
+/** A TransientError, or anything marked `transient: true` (a plugin that depends only
+ *  on its SPI can't import the class, and a second copy of this package would fail
+ *  instanceof). The cause chain is not searched: whoever wraps an error decides. */
+export const isTransient = (e: unknown): boolean =>
+  e instanceof TransientError || (typeof e === 'object' && e !== null && (e as { transient?: unknown }).transient === true);
+
 export class ConfigurationError extends Error {
   constructor(message: string) {
     super(message);

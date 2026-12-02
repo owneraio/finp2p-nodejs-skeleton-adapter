@@ -1,9 +1,11 @@
 import {
   OperationStatus,
+  TransientError,
   successfulReceiptOperation,
 } from "../../src/models";
 import { setTimeout as setTimeoutPromise } from "node:timers/promises";
 import {
+  closeServiceProxy,
   createServiceProxy,
   migrateIfNeeded,
   WorkflowStorage,
@@ -84,9 +86,11 @@ describe("Crash recovery tests", () => {
   });
 
   test("operation started before crash is resumed on restart", async () => {
+    // The first process's attempt never answers; it ends when that process stops.
+    let processStopped!: () => void;
     const hangingService = {
       async issue(..._args: any[]): Promise<OperationStatus> {
-        return new Promise(() => {}); // never resolves
+        return new Promise((_resolve, reject) => { processStopped = () => reject(new TransientError('the process stopped')); });
       },
       async operationStatus(_cid: string): Promise<any> {},
     };
@@ -127,6 +131,13 @@ describe("Crash recovery tests", () => {
       recoveringService,
       "issue",
     );
+
+    // In one process the old proxy's attempt still runs, so the replay waits for it.
+    await setTimeoutPromise(300);
+    expect(recoveryCallCount.issue).toBe(0);
+    const closing = closeServiceProxy(proxy1);
+    processStopped();
+    await closing;
 
     const recovered = await waitForStatus(storage, cid, "succeeded");
     expect(recovered.status).toBe("succeeded");
