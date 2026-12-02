@@ -407,13 +407,13 @@ export const createServiceProxyWith = (options: ServiceProxyOptions) => <T exten
 ): T => {
   const retry = transientRetryOf(options.transientRetry);
   const opMetadata: OperationMetadata | undefined = finP2PClient ? { responseStrategy: 'callback' } : undefined;
-  const stop = new AbortController();
-  const running = new Set<Promise<void>>();
+  const runs: ProxyRuns = { ready: Promise.resolve(), stop: new AbortController(), running: new Set() };
+  const { stop } = runs;
 
   // Wait for migrations, then replay pending operations (crash recovery). `ready` waits
   // until the pending rows are read (not until they finish), so a live call can't save
   // a row the replay then picks up and runs a second time.
-  const ready = migrationJob().then(() => Promise.all(methodsToProxy.map(async (m) => {
+  const ready = runs.ready = migrationJob().then(() => Promise.all(methodsToProxy.map(async (m) => {
     const raw = service[m];
     if (typeof raw !== 'function') return;
     const method = raw.bind(service);
@@ -432,7 +432,6 @@ export const createServiceProxyWith = (options: ServiceProxyOptions) => <T exten
       ));
     }
   })));
-  const runs: ProxyRuns = { ready, stop, running };
 
   const getOperationStatusMethod: keyof CommonService = 'operationStatus';
 
