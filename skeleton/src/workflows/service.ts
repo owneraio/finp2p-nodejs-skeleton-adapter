@@ -348,20 +348,24 @@ interface ProxyRuns {
 const runsOf = new WeakMap<object, ProxyRuns>();
 
 /**
- * The run of each operation in this process, by cid, and the proxy that runs it. A proxy
- * that replaced a closed one may replay a row while the closed one's last attempt is still
- * ending: its run waits for that attempt, then runs only if the row is still in_progress,
- * so one operation never runs twice at once. A proxy dropped without being closed is
- * taken as gone, as after a process stopped.
+ * The run of each operation in this process, by cid, and the proxy that runs it. An
+ * adapter rebuilt on new settings builds its new proxy, which replays the pending rows,
+ * while the old proxy may still be running them. So a run waits for another proxy's run
+ * of the same row to end (the old proxy is closed next, which ends it), then runs only if
+ * the row is still in_progress. One operation never runs twice at once in this process.
+ * The wait ends early if the waiting proxy is itself closed.
  */
 const runOf = new Map<string, { run: Promise<void>; by: ProxyRuns }>();
 
+const abortedOf = (signal: AbortSignal): Promise<void> =>
+  new Promise((resolve) => (signal.aborted ? resolve() : signal.addEventListener('abort', () => resolve(), { once: true })));
+
 function startRun(cid: string, storage: WorkflowStorage, runs: ProxyRuns, execute: () => Promise<void>): void {
   const before = runOf.get(cid);
-  const waitFor = before && before.by !== runs && before.by.stop.signal.aborted ? before.run : undefined;
+  if (before?.by === runs) return;
   const run: Promise<void> = (async () => {
-    if (waitFor) {
-      await waitFor;
+    if (before) {
+      await Promise.race([before.run, abortedOf(runs.stop.signal)]);
       if (runs.stop.signal.aborted) return;
       const row = await storage.getOperationByCid(cid);
       if (row?.status !== 'in_progress') return;

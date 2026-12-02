@@ -344,6 +344,55 @@ describe('a proxy replaced by another (an adapter rebuilt on new settings)', () 
     expect(third.receipt?.id ?? third.outputs?.receipt?.id).toBe('once');
   });
 
+  test('a new proxy built while the old one still retries waits for it, and runs the row once the old one is closed', async () => {
+    let oldCalls = 0;
+    let newCalls = 0;
+    const old = fast(60_000)(() => Promise.resolve(), storage, finP2PClient,
+      { async hold(..._a: any[]): Promise<OperationStatus> { oldCalls++; throw new TransientError('down'); } }, 'hold');
+    const { correlationId: cid } = (await old.hold('idem-overlap')) as any;
+    await until(() => oldCalls >= 2);
+
+    // As an adapter does on new settings: the new proxy first, then the old one closed.
+    fast(60_000)(() => Promise.resolve(), storage, finP2PClient,
+      { async hold(..._a: any[]): Promise<OperationStatus> { newCalls++; return successfulReceiptOperation(receipt('after-overlap')); } }, 'hold');
+    await setTimeoutPromise(300);
+    expect(newCalls).toBe(0);
+    expect((await storage.getOperationByCid(cid))?.status).toBe('in_progress');
+
+    await closeServiceProxy(old);
+    const stoppedAt = oldCalls;
+    const done = await waitForStatus(storage, cid, 'succeeded');
+    expect(done.outputs.receipt.id).toBe('after-overlap');
+    await setTimeoutPromise(200);
+    expect(oldCalls).toBe(stoppedAt);
+    expect(newCalls).toBe(1);
+  });
+
+  test('a new proxy that is closed while it waits (its settings failed to start) stops at once; the old one goes on', async () => {
+    let oldCalls = 0;
+    let newCalls = 0;
+    const old = fast(60_000)(() => Promise.resolve(), storage, finP2PClient, {
+      async hold(..._a: any[]): Promise<OperationStatus> {
+        oldCalls++;
+        if (oldCalls < 6) throw new TransientError('down');
+        return successfulReceiptOperation(receipt('by-old'));
+      },
+    }, 'hold');
+    const { correlationId: cid } = (await old.hold('idem-failed-start')) as any;
+    await until(() => oldCalls >= 1);
+
+    const replacement = fast(60_000)(() => Promise.resolve(), storage, finP2PClient,
+      { async hold(..._a: any[]): Promise<OperationStatus> { newCalls++; return successfulReceiptOperation(receipt('by-new')); } }, 'hold');
+    await setTimeoutPromise(100);
+    const started = Date.now();
+    await closeServiceProxy(replacement);
+    expect(Date.now() - started).toBeLessThan(500);
+
+    const done = await waitForStatus(storage, cid, 'succeeded');
+    expect(done.outputs.receipt.id).toBe('by-old');
+    expect(newCalls).toBe(0);
+  });
+
   test('closing a proxy that never ran anything resolves at once', async () => {
     const proxy = fast()(() => Promise.resolve(), storage, finP2PClient, { async hold(..._a: any[]): Promise<OperationStatus> { return successfulReceiptOperation(receipt('x')); } }, 'hold');
     await closeServiceProxy(proxy);
