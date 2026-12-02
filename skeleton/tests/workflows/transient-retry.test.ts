@@ -393,6 +393,21 @@ describe('a proxy replaced by another (an adapter rebuilt on new settings)', () 
     expect(newCalls).toBe(0);
   });
 
+  test('an attempt held open on purpose is let go on close with a transient error, and stays pending past its deadline', async () => {
+    let letGo!: () => void;
+    const old = fast(100)(() => Promise.resolve(), storage, finP2PClient, {
+      hold(..._a: any[]): Promise<OperationStatus> { return new Promise((_r, reject) => { letGo = () => reject(new TransientError('closing; left for an operator')); }); },
+    }, 'hold');
+    const { correlationId: cid } = (await old.hold('idem-held-open')) as any;
+    await until(() => !!letGo);
+    await setTimeoutPromise(300);
+    const closing = closeServiceProxy(old);
+    letGo();
+    await closing;
+    await setTimeoutPromise(200);
+    expect((await storage.getOperationByCid(cid))?.status).toBe('in_progress');
+  });
+
   test('closing a proxy that never ran anything resolves at once', async () => {
     const proxy = fast()(() => Promise.resolve(), storage, finP2PClient, { async hold(..._a: any[]): Promise<OperationStatus> { return successfulReceiptOperation(receipt('x')); } }, 'hold');
     await closeServiceProxy(proxy);

@@ -264,7 +264,9 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
  *
  * Once `stop` is aborted (the proxy was closed) no new attempt starts: the operation
  * stays in_progress for whoever serves it next. An attempt already running still
- * finalizes the answer it gives, unless that answer is transient.
+ * finalizes the answer it gives, unless that answer is transient, even past the
+ * deadline: the next proxy decides then. So a service that holds an attempt open on
+ * purpose (waiting for an operator) can let it go on close by throwing a transient error.
  */
 async function executeAndFinalize(
   method: Function,
@@ -288,9 +290,10 @@ async function executeAndFinalize(
       return;
     } catch (error: any) {
       if (isTransient(error)) {
+        // Closed: the row stays in_progress for the proxy that serves it next, whatever the deadline.
+        if (stop.aborted) return;
         const left = deadline - Date.now();
         if (left > 0) {
-          if (stop.aborted) return;
           const wait = Math.max(0, Math.min(jittered(delay), left));
           logger.warning('Operation failed transiently, retrying', {
             method: methodName, cid, attempt, retryInMs: Math.round(wait), reason: messageOf(error), ...describeError(error),
