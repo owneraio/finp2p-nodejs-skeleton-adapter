@@ -206,7 +206,7 @@ export const authorizeOperationToFinAPI = (operationStatus: AuthorizeOperation):
         operation: {
           cid: '',
           isCompleted: true,
-          response: { type: 'erc20' },
+          response: operationStatus.proof,
         },
       };
     case 'failure':

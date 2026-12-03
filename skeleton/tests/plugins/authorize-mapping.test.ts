@@ -7,8 +7,8 @@ describe('authorizeOperationToFinAPI', () => {
       .toEqual({ type: 'authorize', operation: { cid: 'cid-1', isCompleted: false } });
   });
 
-  test('a pending authorize that completes is reported as success', () => {
-    expect(authorizeOperationToFinAPI(successfulAuthorizeOperation()))
+  test('a pending authorize that completes is reported as success with the service-supplied proof', () => {
+    expect(authorizeOperationToFinAPI(successfulAuthorizeOperation({ type: 'erc20' })))
       .toEqual({ type: 'authorize', operation: { cid: '', isCompleted: true, response: { type: 'erc20' } } });
   });
 

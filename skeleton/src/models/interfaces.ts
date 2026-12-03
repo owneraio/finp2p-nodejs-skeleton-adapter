@@ -79,8 +79,11 @@ export interface TokenService {
    * Grant an on-chain spending authorization (allowance) from `source` to the adapter's configured
    * spender (e.g. the swap venue), so a later delegated action can pull up to `quantity`. Same payload
    * shape as `hold`; `expiry` is optional. Taken down again via `rollback`.
+   *
+   * OPTIONAL: an adapter that does not support authorize-backed swaps simply omits it, and the route
+   * answers "not supported" — so adding this method does not break existing adapters on upgrade.
    */
-  authorize(idempotencyKey: string, nonce: string, source: Source, destination: Destination | undefined, asset: Asset,
+  authorize?(idempotencyKey: string, nonce: string, source: Source, destination: Destination | undefined, asset: Asset,
     quantity: string, signature: Signature, operationId: string, expiry: number | undefined, exCtx: ExecutionContext | undefined,
     relatedSwap: RelatedSwap
   ): Promise<AuthorizeOperation>

@@ -1458,7 +1458,9 @@ components:
         relatedInstruction:
           description: |
             The instruction this Authorize backs. Swap is the only variant today; others, such as a
-            transfer, may be added. `expiry` must equal the related instruction's deadline.
+            transfer, may be added. `expiry` must equal the related instruction's deadline. The adapter
+            MUST reject the request when the authorize's `source`, `quantity` or `asset` match no leg of
+            the related swap.
           $ref: '#/components/schemas/relatedInstruction'
     AuthorizeOperationResponse:
       allOf:

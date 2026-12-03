@@ -572,7 +572,7 @@ export const authorizeOperationToAPI = (op: AuthorizeOperation): components['sch
       return {
         isCompleted: true,
         cid: '',
-        response: { type: 'erc20' },
+        response: op.proof,
       };
   }
 };

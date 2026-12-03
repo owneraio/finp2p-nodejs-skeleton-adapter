@@ -9,6 +9,7 @@ import {
   NetworkAccountService,
   InvestorWhitelistService,
   NotSupportedError,
+  ValidationError,
   PaymentService,
   PlanApprovalService,
   Source,
@@ -316,8 +317,17 @@ export const register = (app: Application,
   LedgerAPI['schemas']['AuthorizeOperationRequest']>(
     `/${basePath}/assets/authorize`,
     async (req, res) => {
+      // authorize is optional on TokenService; an adapter without it answers 501 rather than 500.
+      if (!tokenService.authorize) {
+        throw new NotSupportedError('authorize is not supported by this adapter');
+      }
       const ik = req.headers['idempotency-key'] as string | undefined ?? '';
       const { nonce, source, destination, quantity, operationId, expiry, signature, executionContext, relatedInstruction } = req.body;
+      // Swap is the only related-instruction variant today; reject anything else as a 400 instead of
+      // assuming swap and 500-ing on a future variant.
+      if (relatedInstruction.type !== 'swap') {
+        throw new ValidationError(`authorize: unsupported relatedInstruction type '${relatedInstruction.type}'`);
+      }
       const src = sourceFromAPI(source);
       const dst = destinationOptFromAPI(destination);
       const ast = assetFromAPI(source.asset);

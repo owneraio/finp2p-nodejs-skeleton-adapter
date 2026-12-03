@@ -503,9 +503,15 @@ export const pendingReceiptOperation = (correlationId: string, metadata: Operati
   metadata,
 });
 
+// The ledger-specific proof an authorize established. ERC20 is the only variant today; another ledger's
+// adapter returns its own. Set by the service so the skeleton never assumes a proof type it can't vouch for.
+export type Erc20AllowanceProof = { type: 'erc20' };
+export type AuthorizationProof = Erc20AllowanceProof;
+
 export type SuccessAuthorizeStatus = {
   operation: 'authorize',
   type: 'success';
+  proof: AuthorizationProof;
 };
 
 export type FailedAuthorizeStatus = {
@@ -524,9 +530,10 @@ export type PendingAuthorizeStatus = {
 export type AuthorizeOperation = PendingAuthorizeStatus | FailedAuthorizeStatus | SuccessAuthorizeStatus;
 
 
-export const successfulAuthorizeOperation = (): AuthorizeOperation => ({
+export const successfulAuthorizeOperation = (proof: AuthorizationProof): AuthorizeOperation => ({
   operation: 'authorize',
   type: 'success',
+  proof,
 });
 
 export const failedAuthorizeOperation = (code: number, message: string): AuthorizeOperation => ({
