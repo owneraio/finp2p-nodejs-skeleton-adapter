@@ -1,16 +1,19 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import winston from 'winston';
-import { ConfigurationStep, registerConfigRoutes } from '../../src/config';
+import { ConfigurationStep, PolicyTemplate, registerConfigRoutes } from '../../src/config';
 import { deriveControlCenter, statusDetails, URL_PATTERN } from '../../src/config/control-center/derive';
+import { isSafePattern } from '../../src/config/control-center/pattern-safety';
 import { ControlCenterSchema } from '../../src/config/control-center/types';
 import { statusFault } from './support/status-fault';
 import { envelope, IDENTITY } from './support/control-center';
 import { serve } from './support/http';
-import { MemoryConfigurationService, SECRET } from './support/service';
+import { MemoryConfigurationService, SECRET, TEMPLATES } from './support/service';
 
 const silent = winston.createLogger({ silent: true });
 const NETWORK = { scope: 'network', targetKind: 'network', targetId: 'eip155:31337' };
+
+const withTemplates = (templates: PolicyTemplate[] = TEMPLATES) => Object.assign(new MemoryConfigurationService(), { policyTemplates: () => templates });
 
 /** ownera-apps AdapterConfig constants.ts: Control Center's relay drops a refusal field that does not match it. */
 const FIELD_POINTER_PATTERN = /^(\/[A-Za-z0-9_-]{1,64}){1,5}$/;
@@ -58,16 +61,19 @@ describe('Control Center manifest, derived from the service', () => {
     expect(custody.limits.maxBodyBytes).toBeLessThanOrEqual(64 * 1024);
   });
 
-  it('keeps every schema within Control Center\'s compiler: depth 5 at most, maxItems 1 at least', () => {
+  // ownera-apps AdapterConfig schema.ts: the root is depth 1, MAX_DEPTH 6, MAX_PROPERTIES 32, MAX_ITEMS 200
+  it('keeps every schema within Control Center\'s compiler: its types, depth 6 at most, 32 properties, 1 to 200 items', () => {
     const faults: string[] = [];
     const walk = (schema: ControlCenterSchema, depth: number, at: string) => {
-      if (depth > 5) faults.push(`${at} too deep`);
+      if (depth > 6) faults.push(`${at} too deep`);
+      if (!['object', 'string', 'integer', 'boolean', 'array'].includes(schema.type)) faults.push(`${at} type`);
+      if (Object.keys(schema.properties ?? {}).length > 32) faults.push(`${at} properties`);
       if (schema.type === 'array' && !(Number.isInteger(schema.maxItems) && schema.maxItems! >= 1 && schema.maxItems! <= 200)) faults.push(`${at} maxItems`);
       if (schema.type === 'string' && !(Number.isInteger(schema.maxLength) && schema.maxLength! <= 4096)) faults.push(`${at} maxLength`);
       for (const [key, child] of Object.entries(schema.properties ?? {})) walk(child, depth + 1, `${at}/${key}`);
       if (schema.items) walk(schema.items, depth + 1, `${at}/items`);
     };
-    for (const service of [new MemoryConfigurationService(), Object.assign(new MemoryConfigurationService(), { networks: () => [] })]) {
+    for (const service of [new MemoryConfigurationService(), Object.assign(new MemoryConfigurationService(), { networks: () => [] }), withTemplates()]) {
       for (const [id, op] of Object.entries(deriveControlCenter(service, IDENTITY).manifest.operations)) {
         walk(op.request, 1, `${id}.request`);
         walk(op.response, 1, `${id}.response`);
@@ -135,6 +141,38 @@ describe('Control Center manifest, derived from the service', () => {
   it('keeps the timeout the adapter declares', () => {
     const derived = deriveControlCenter(new MemoryConfigurationService(), { ...IDENTITY, timeoutMs: 20000 });
     expect(derived.manifest.operations.activate.limits.timeoutMs).toBe(20000);
+  });
+
+  it('lists get-policy-templates right after get-values when the service offers a template, and not otherwise', () => {
+    expect(manifest.operations).not.toHaveProperty('get-policy-templates');
+    expect(deriveControlCenter(withTemplates([]), IDENTITY).manifest.operations).not.toHaveProperty('get-policy-templates');
+    const { manifest: offered } = deriveControlCenter(withTemplates(), IDENTITY);
+    expect(offered.flows.configure.operations).toEqual(['get-values', 'get-policy-templates', 'save-custody', 'custody-register-account', 'save-tuning', 'activate']);
+    const bare = withTemplates();
+    (bare as { inputValues?: unknown }).inputValues = undefined;
+    expect(deriveControlCenter(bare, IDENTITY).manifest.flows.configure.operations.slice(0, 2)).toEqual(['get-policy-templates', 'save-custody']);
+  });
+
+  it('declares get-policy-templates as a read: no input, no idempotency, each template with its policy as JSON text', () => {
+    const op = deriveControlCenter(withTemplates(), IDENTITY).manifest.operations['get-policy-templates'];
+    expect(op.request).toEqual({ type: 'object', additionalProperties: false, properties: {}, required: [] });
+    expect(op).toMatchObject({ secretFields: [], idempotency: 'none', limits: { maxBodyBytes: 1024, maxResponseBytes: 1024 * 1024, timeoutMs: 30000 } });
+    expect(op.response.required).toEqual(['templates']);
+    const templates = op.response.properties!.templates;
+    expect(templates).toMatchObject({ type: 'array', maxItems: 1 });
+    expect(templates.items).toEqual({
+      type: 'object',
+      additionalProperties: false,
+      required: ['ref', 'title', 'description', 'intent', 'policy'],
+      properties: {
+        ref: { type: 'string', maxLength: 64, pattern: '^[a-z0-9][a-z0-9.-]{0,63}$' },
+        title: { type: 'string', minLength: 1, maxLength: 64 },
+        description: { type: 'string', minLength: 1, maxLength: 512 },
+        intent: { type: 'string', minLength: 1, maxLength: 64 },
+        policy: { type: 'string', minLength: 1, maxLength: 4096 },
+      },
+    });
+    expect(isSafePattern(templates.items!.properties!.ref.pattern!)).toBe(true);
   });
 });
 
@@ -257,6 +295,30 @@ describe('Control Center derivation refuses what the manifest cannot carry', () 
   it('counts actions against the flow\'s 32 operations', () => {
     const service = new MemoryConfigurationService();
     service.actions = () => Array.from({ length: 29 }, (_, i) => ({ ref: `a.x${i}`, title: 'A', step: 'custody', inputs: [] }));
+    expect(() => deriveControlCenter(service, IDENTITY)).toThrow('33 Control Center operations in one flow');
+  });
+
+  const template = TEMPLATES[0];
+  it.each<[string, PolicyTemplate[], string]>([
+    ['a ref with upper case', [{ ...template, ref: 'custody.Move' }], 'policy template custody.Move: a ref of lowercase letters'],
+    ['a ref longer than 64', [{ ...template, ref: 'r'.repeat(65) }], 'a ref of lowercase letters, digits, dots and dashes, 64 at most'],
+    ['a template declared twice', [template, template], 'a policy template declared twice'],
+    ['no title', [{ ...template, title: '' }], 'a title of 1 to 64 characters'],
+    ['a description longer than 512', [{ ...template, description: 'd'.repeat(513) }], 'a description of 1 to 512 characters'],
+    ['no intent', [{ ...template, intent: '' }], 'an intent of 1 to 64 characters'],
+    ['a policy with no instructions', [{ ...template, policy: { instructions: [] } }], 'a policy with instructions'],
+    ['a policy longer than a Control Center string', [{ ...template, policy: { instructions: [{ note: 'n'.repeat(4096) }] } }], 'a policy of 4096 characters at most as JSON'],
+    ['more than 200 templates', Array.from({ length: 201 }, (_, i) => ({ ...template, ref: `t${i}` })), '200 policy templates at most'],
+    ['an answer over Control Center\'s 1 MiB', Array.from({ length: 200 }, (_, i) => ({ ...template, ref: `t${i}`, policy: { instructions: [{ note: '"'.repeat(2000) }] } })), 'policy templates over 1048576 bytes'],
+  ])('refuses a policy template: %s', (_, templates, message) => {
+    expect(() => deriveControlCenter(withTemplates(templates), IDENTITY)).toThrow(message);
+  });
+
+  it('counts get-policy-templates against the flow\'s 32 operations', () => {
+    const service = withTemplates();
+    service.actions = () => Array.from({ length: 27 }, (_, i) => ({ ref: `a.x${i}`, title: 'A', step: 'custody', inputs: [] }));
+    expect(deriveControlCenter(service, IDENTITY).manifest.flows.configure.operations).toHaveLength(32);
+    service.actions = () => Array.from({ length: 28 }, (_, i) => ({ ref: `a.x${i}`, title: 'A', step: 'custody', inputs: [] }));
     expect(() => deriveControlCenter(service, IDENTITY)).toThrow('33 Control Center operations in one flow');
   });
 
@@ -552,6 +614,30 @@ describe('Control Center routes', () => {
     expect(await step('activate', { pad: 'x'.repeat(2000) })).toMatchObject({ status: 413, body: { error: { code: 'REQUEST_TOO_LARGE' } } });
     expect(await step('save-custody', { url: `https://${'x'.repeat(70 * 1024)}` })).toMatchObject({ status: 413, body: { error: { code: 'REQUEST_TOO_LARGE' } } });
     expect(service.saves).toHaveLength(0);
+  });
+
+  it('answers get-policy-templates: each template as declared, its policy as JSON text, read once at registration', async () => {
+    let reads = 0;
+    const offering = withTemplates();
+    offering.policyTemplates = () => { reads += 1; return TEMPLATES; };
+    const app = express();
+    registerConfigRoutes(app, offering, { logger: silent, controlCenter: IDENTITY });
+    const other = await serve(app);
+    try {
+      const read = (input: Record<string, unknown> = {}) => other.request('POST', '/config/operations/get-policy-templates', envelope(input), { 'content-type': 'application/json' });
+      const res = await read();
+      expect(res.status).toBe(200);
+      const { policy, ...declared } = TEMPLATES[0];
+      expect(res.body).toEqual({ output: { templates: [{ ...declared, policy: JSON.stringify(policy) }] } });
+      expect(JSON.parse(res.body.output.templates[0].policy)).toEqual(policy);
+      expect((await read()).status).toBe(200);
+      expect(reads).toBe(1);
+      expect(await read({ ref: 'custody.single-move' })).toMatchObject({ status: 400, body: { error: { code: 'INVALID_INPUT', field: '/ref' } } });
+    } finally { await other.close(); }
+  });
+
+  it('serves no get-policy-templates when the service offers no template', async () => {
+    expect(await step('get-policy-templates')).toMatchObject({ status: 404, body: { error: { code: 'NOT_FOUND' } } });
   });
 
   it('keeps the field API on its JSON parser next to the raw operations', async () => {
