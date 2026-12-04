@@ -1,7 +1,7 @@
-import { contentHash } from './hash';
 import { FeedIngest, IngestRefused, StampedItem, withTimeout } from './ingest';
-import { FeedKey, FeedMarkers, feedKeyId } from './markers';
+import { withoutPaths } from './json';
 import { DataItem, DataProvider } from './provider';
+import { FeedSchedule, FeedSourceStatus, FeedStore } from './store';
 
 /**
  * The logger the publisher writes to. Either warning method will do: winston
@@ -15,21 +15,23 @@ export interface FeedLogger {
 }
 
 export interface FeedPublisherOptions {
-  /** How long after a round ends the next one starts. */
+  /** How long after a good round starts the next one does. */
   intervalMs: number;
+  /** The wait after a failed round, doubled for each failed round in a row, up to the interval. */
+  retryAfterMs?: number;
+  /** How long a round holds its source without a sign of life (a page or a batch). */
+  leaseMs?: number;
   /** How many items one call to the router carries. */
   batchSize?: number;
   /** How long the router has to answer one batch. */
   ingestTimeoutMs?: number;
   /** How long a provider has to give one page. */
   pageTimeoutMs?: number;
-  /** How soon a round is tried again after one that ended early; doubled on each further failure, up to the interval. */
-  retryAfterMs?: number;
   /** The clock items are stamped from. */
   now?: () => number;
 }
 
-/** One source's part of a round. */
+/** One source's round. */
 export interface FeedRound {
   source: string;
   listed: number;
@@ -40,96 +42,81 @@ export interface FeedRound {
   error?: string;
 }
 
-export interface FeedSourceStatus {
-  source: string;
-  lastRoundAt?: string;
-  lastRound?: FeedRound;
-  /** Rounds in a row in which this source's round ended early. */
-  consecutiveFailures: number;
-}
-
 export interface FeedStatus {
-  /** The sources it publishes now. */
+  /** The sources it publishes now, as the store has them. */
   sources: FeedSourceStatus[];
-  lastRoundAt?: string;
-  /** Rounds in a row in which any source's round ended early; drives the backoff. */
-  consecutiveFailures: number;
 }
 
+const DEFAULT_RETRY_AFTER_MS = 60_000;
+const DEFAULT_LEASE_MS = 5 * 60_000;
 const DEFAULT_BATCH_SIZE = 100;
 const DEFAULT_INGEST_TIMEOUT_MS = 60_000;
 const DEFAULT_PAGE_TIMEOUT_MS = 120_000;
-const DEFAULT_RETRY_AFTER_MS = 60_000;
 /** From this many failed rounds in a row, a source's failure is logged as an error. */
 const FAILURES_BEFORE_ERROR = 3;
 const REASONS_LOGGED = 5;
 
-interface Pending { key: FeedKey; hash: string; stamped: StampedItem }
-
 /**
- * Publishes the providers' items to the router on a schedule. It holds no
- * provider until the adapter calls `use()`, so nothing is read from a source
- * before the adapter is configured to reach it.
+ * Publishes the providers' items to the router when each source is due. It
+ * keeps nothing that decides in memory: the store says when a source is due
+ * and starts its round, so a restart fetches nothing before it is due, and
+ * the store says which items changed since the router last accepted them.
  *
- * A round sends only items whose data changed since the router last accepted
- * them (by the hash in their marker), each stamped `max(now, marker + 1)`,
- * because the router applies only a strictly newer timestamp. A marker is set
- * only for an accepted item.
- *
- * A round that fails (a provider or the router unreachable, or not answering
- * in time) ends there for that source, is logged and left: nothing is
- * queued, and the next round sends what is still unsent. The next round
- * comes sooner than the interval, and later each time it fails again. A
- * batch the router refuses outright is counted as rejected and the round
- * goes on. It never throws into the adapter.
+ * A round sends only those, each stamped `max(now, last + 1)`, because the
+ * router applies only a strictly newer timestamp, and keeps each batch the
+ * router accepted as soon as it answers, so a round cut short resends only
+ * the rest. A round that fails ends there for that source and is tried again
+ * after a backoff. It never throws into the adapter.
  */
 export class FeedPublisher {
   private providers: DataProvider[] = [];
-  private readonly history = new Map<string, Omit<FeedSourceStatus, 'source'>>();
+
   private timer: NodeJS.Timeout | undefined;
+
   private running: Promise<FeedRound[]> | undefined;
+
+  private readonly schedule: FeedSchedule;
+
   private readonly batchSize: number;
+
   private readonly ingestTimeoutMs: number;
+
   private readonly pageTimeoutMs: number;
-  private readonly retryAfterMs: number;
+
   private readonly now: () => number;
+
   private readonly warn: (message: string) => void;
-  private consecutiveFailures = 0;
-  private lastRoundAt: string | undefined;
 
   constructor(
     private readonly ingest: FeedIngest,
-    private readonly markers: FeedMarkers,
+    private readonly store: FeedStore,
     private readonly logger: FeedLogger,
-    private readonly options: FeedPublisherOptions,
+    options: FeedPublisherOptions,
   ) {
+    this.schedule = { intervalMs: options.intervalMs, retryAfterMs: options.retryAfterMs ?? DEFAULT_RETRY_AFTER_MS, leaseMs: options.leaseMs ?? DEFAULT_LEASE_MS };
     this.batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
     this.ingestTimeoutMs = options.ingestTimeoutMs ?? DEFAULT_INGEST_TIMEOUT_MS;
     this.pageTimeoutMs = options.pageTimeoutMs ?? DEFAULT_PAGE_TIMEOUT_MS;
-    this.retryAfterMs = options.retryAfterMs ?? DEFAULT_RETRY_AFTER_MS;
     this.now = options.now ?? Date.now;
     const warn = logger.warn ?? logger.warning ?? logger.info;
     this.warn = (message) => warn.call(logger, message);
   }
 
-  status(): FeedStatus {
-    return {
-      sources: this.providers.map((p) => ({ source: p.source, consecutiveFailures: 0, ...this.history.get(p.source) })),
-      ...(this.lastRoundAt ? { lastRoundAt: this.lastRoundAt } : {}),
-      consecutiveFailures: this.consecutiveFailures,
-    };
+  async status(): Promise<FeedStatus> {
+    return { sources: await Promise.all(this.providers.map((p) => this.store.status(p.source, this.scheduleOf(p)))) };
   }
 
-  /** How long until the next round: the interval, or sooner after a round that ended early. */
-  nextDelayMs(): number {
-    if (!this.consecutiveFailures) return this.options.intervalMs;
-    return Math.min(this.options.intervalMs, this.retryAfterMs * 2 ** (this.consecutiveFailures - 1));
+  /** The schedule of one source: the publisher's, with the provider's own interval if it has one. */
+  private scheduleOf(provider: DataProvider): FeedSchedule {
+    return provider.intervalMs === undefined ? this.schedule : { ...this.schedule, intervalMs: provider.intervalMs };
   }
 
   /**
-   * The providers to publish from now on, replacing the ones before. The
-   * first round starts at once; with none, it stops. Throws on two providers
-   * with the same source, or one with no source or no data types.
+   * The providers to publish from now on, replacing the ones before. Each
+   * source's round runs when the store says it is due; with none, it stops.
+   * Throws on two providers with the same source, one with no source or no
+   * data types, an `ignoreInDiff` path that is not a JSON Pointer, or an
+   * interval under 60 s.
    */
   use(providers: DataProvider[]): void {
     const sources = new Set<string>();
@@ -137,12 +124,14 @@ export class FeedPublisher {
       if (!p.source) throw new Error('data feed: a provider has no source');
       if (!p.dataTypes.length) throw new Error(`data feed: provider ${p.source} declares no data types`);
       if (sources.has(p.source)) throw new Error(`data feed: two providers share the source ${p.source}`);
+      withoutPaths({}, p.ignoreInDiff);
+      if (p.intervalMs !== undefined && !(p.intervalMs >= 60_000)) throw new Error(`data feed: provider ${p.source} has an interval under 60 s`);
       sources.add(p.source);
     }
     this.providers = [...providers];
     this.clearTimer();
     if (!providers.length) return;
-    this.logger.info(`data feed: publishing [${[...sources].join(', ')}] to the router every ${Math.round(this.options.intervalMs / 1000)}s`);
+    this.logger.info(`data feed: publishing ${providers.map((p) => `${p.source} every ${Math.round(this.scheduleOf(p).intervalMs / 1000)}s`).join(', ')} to the router`);
     // After a round under way, which still reads the providers before these.
     void (this.running ?? Promise.resolve()).then(() => this.tick());
   }
@@ -153,9 +142,9 @@ export class FeedPublisher {
     this.clearTimer();
   }
 
-  /** One round over every provider. A round already under way is the one returned. */
+  /** Runs the round of every source that is due now. A pass already under way is the one returned. */
   round(): Promise<FeedRound[]> {
-    this.running ??= this.publishAll().finally(() => { this.running = undefined; });
+    this.running ??= this.publishDue().finally(() => { this.running = undefined; });
     return this.running;
   }
 
@@ -165,40 +154,51 @@ export class FeedPublisher {
   }
 
   private async tick(): Promise<void> {
-    await this.round();
+    let wait = this.schedule.retryAfterMs;
+    try {
+      await this.round();
+      const waits = await Promise.all(this.providers.map((p) => this.store.dueIn(p.source, this.scheduleOf(p))));
+      if (waits.length) wait = Math.max(1_000, Math.min(...waits));
+    } catch (e) {
+      this.warn(`data feed: could not read when sources are due, trying again in ${Math.round(wait / 1000)}s: ${e instanceof Error ? e.message : String(e)}`);
+    }
     if (!this.providers.length || this.timer) return;
-    this.timer = setTimeout(() => { this.timer = undefined; void this.tick(); }, this.nextDelayMs());
+    this.timer = setTimeout(() => { this.timer = undefined; void this.tick(); }, wait);
     this.timer.unref();
   }
 
-  private async publishAll(): Promise<FeedRound[]> {
-    const rounds: FeedRound[] = [];
-    for (const provider of [...this.providers]) rounds.push(await this.publish(provider));
-    if (rounds.length) {
-      this.consecutiveFailures = rounds.some((r) => r.error) ? this.consecutiveFailures + 1 : 0;
-      this.lastRoundAt = new Date().toISOString();
-    }
-    return rounds;
+  /** Each due source's round, all at once, so a long one does not hold the others back. */
+  private async publishDue(): Promise<FeedRound[]> {
+    const rounds = await Promise.all([...this.providers].map(async (provider) => {
+      const claim = await this.store.claim(provider.source, this.scheduleOf(provider));
+      return claim.claimed ? this.publish(provider, claim.roundId, claim.since) : undefined;
+    }));
+    return rounds.filter((r): r is FeedRound => r !== undefined);
   }
 
-  private async publish(provider: DataProvider): Promise<FeedRound> {
+  private async publish(provider: DataProvider, roundId: number, since: Date | undefined): Promise<FeedRound> {
     const { source } = provider;
     const round: FeedRound = { source, listed: 0, changed: 0, accepted: 0, rejected: 0 };
     const declared = new Set(provider.dataTypes);
     const seen = new Set<string>();
     const reasons: string[] = [];
     const duplicates: string[] = [];
-    let pending: Pending[] = [];
+    // What is sent, and what is compared and kept: the item without its `ignoreInDiff` paths.
+    let pending: { stamped: StampedItem; compared: DataItem }[] = [];
+    const describe = (item: DataItem) => `${item.identifier.identifierType} ${item.identifier.identifierValue} ${item.dataType}`;
+    const keyOf = (item: DataItem) => JSON.stringify([item.identifier.identifierType, item.identifier.identifierValue, item.dataType]);
     const reject = (reason: string) => {
       round.rejected += 1;
       if (reasons.length < REASONS_LOGGED) reasons.push(reason);
     };
-    const describe = (k: FeedKey) => `${k.identifierType} ${k.identifierValue} ${k.dataType}`;
+    const schedule = this.scheduleOf(provider);
+    const alive = () => this.store.renew(roundId, schedule);
 
     const send = async () => {
       const batch = pending;
       pending = [];
       if (!batch.length) return;
+      await alive();
       let results;
       try {
         results = await withTimeout(this.ingest(source, batch.map((b) => b.stamped)), this.ingestTimeoutMs, 'the router');
@@ -206,46 +206,41 @@ export class FeedPublisher {
         if (!(e instanceof IngestRefused) || !e.final) throw e;
         // The same batch would be refused again: count it and go on, so it does not hold the batches after it.
         round.rejected += batch.length;
-        if (reasons.length < REASONS_LOGGED) reasons.push(`a batch of ${batch.length} from ${describe(batch[0].key)}: ${e.message}`);
+        if (reasons.length < REASONS_LOGGED) reasons.push(`a batch of ${batch.length} from ${describe(batch[0].stamped.item)}: ${e.message}`);
         return;
       }
-      const byKey = new Map(results.map((r) => [feedKeyId({ source, identifierType: r.identifier.identifierType, identifierValue: r.identifier.identifierValue, dataType: r.dataType }), r]));
-      for (const { key, hash, stamped } of batch) {
-        const result = byKey.get(feedKeyId(key));
-        if (result?.status === 'accepted') {
-          await this.markers.set(key, { hash, timestamp: stamped.timestamp });
-          round.accepted += 1;
-        } else {
-          reject(`${describe(key)}: ${result ? result.reason ?? result.status : 'no result from the router'}`);
-        }
+      const byKey = new Map(results.map((r) => [JSON.stringify([r.identifier.identifierType, r.identifier.identifierValue, r.dataType]), r]));
+      const accepted: StampedItem[] = [];
+      for (const { stamped, compared } of batch) {
+        const result = byKey.get(keyOf(stamped.item));
+        if (result?.status === 'accepted') accepted.push({ item: compared, timestamp: stamped.timestamp });
+        else reject(`${describe(stamped.item)}: ${result ? result.reason ?? result.status : 'no result from the router'}`);
       }
+      await this.store.accepted(source, accepted);
+      round.accepted += accepted.length;
     };
 
-    const pages = provider.items()[Symbol.asyncIterator]();
+    const pages = provider.items(since ? { since } : {})[Symbol.asyncIterator]();
     try {
       for (;;) {
         const next = await withTimeout(pages.next(), this.pageTimeoutMs, `${source}'s list`);
         if (next.done) break;
-        const candidates: { key: FeedKey; item: DataItem }[] = [];
+        await alive();
+        const candidates: DataItem[] = [];
         for (const item of next.value) {
           round.listed += 1;
-          const { identifierType, identifierValue } = item.identifier;
-          const key: FeedKey = { source, identifierType, identifierValue, dataType: item.dataType };
-          if (!declared.has(item.dataType)) { reject(`${describe(key)}: data type not declared by ${source}`); continue; }
-          const id = feedKeyId(key);
+          if (!declared.has(item.dataType)) { reject(`${describe(item)}: data type not declared by ${source}`); continue; }
+          const key = keyOf(item);
           // The router's results could not tell two entries for one key apart: the first in a round is the one sent.
-          if (seen.has(id)) { if (duplicates.length < REASONS_LOGGED) duplicates.push(describe(key)); continue; }
-          seen.add(id);
-          candidates.push({ key, item });
+          if (seen.has(key)) { if (duplicates.length < REASONS_LOGGED) duplicates.push(describe(item)); continue; }
+          seen.add(key);
+          candidates.push(item);
         }
-        const markers = await this.markers.getMany(candidates.map((c) => c.key));
-        for (const [i, { key, item }] of candidates.entries()) {
-          const marker = markers[i];
-          const hash = contentHash(item.data);
-          if (marker?.hash === hash) continue;
+        const original = new Map<DataItem, DataItem>(candidates.map((item) => [{ ...item, data: withoutPaths(item.data, provider.ignoreInDiff) }, item]));
+        for (const { item: compared, lastTimestamp } of await this.store.changed(source, [...original.keys()])) {
           round.changed += 1;
-          const timestamp = Math.max(this.now(), marker ? marker.timestamp + 1 : 0);
-          pending.push({ key, hash, stamped: { item, timestamp } });
+          const item = original.get(compared)!;
+          pending.push({ stamped: { item, timestamp: Math.max(this.now(), lastTimestamp !== undefined ? lastTimestamp + 1 : 0) }, compared });
           if (pending.length >= this.batchSize) await send();
         }
       }
@@ -256,21 +251,20 @@ export class FeedPublisher {
       void pages.return?.(undefined)?.catch(() => undefined);
     }
 
-    this.record(round);
-    this.log(round, reasons, duplicates);
+    try {
+      await this.store.finish(roundId, round, round.error);
+    } catch (e) {
+      this.warn(`data feed ${source}: could not record the round's end: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    await this.log(round, schedule, reasons, duplicates);
     return round;
   }
 
-  private record(round: FeedRound): void {
-    const before = this.history.get(round.source)?.consecutiveFailures ?? 0;
-    this.history.set(round.source, { lastRoundAt: new Date().toISOString(), lastRound: round, consecutiveFailures: round.error ? before + 1 : 0 });
-  }
-
-  private log(round: FeedRound, reasons: string[], duplicates: string[]): void {
+  private async log(round: FeedRound, schedule: FeedSchedule, reasons: string[], duplicates: string[]): Promise<void> {
     const summary = `data feed ${round.source}: ${round.listed} listed, ${round.changed} new or changed, ${round.accepted} accepted, ${round.rejected} rejected`;
     if (duplicates.length) this.warn(`data feed ${round.source}: listed more than once in a round, sent once: ${duplicates.join(' | ')}`);
     if (round.error) {
-      const failures = this.history.get(round.source)?.consecutiveFailures ?? 1;
+      const failures = await this.store.status(round.source, schedule).then((s) => s.consecutiveFailures, () => 1);
       const failed = `${summary}; the round ended early and the rest waits for the next: ${round.error}`;
       if (failures >= FAILURES_BEFORE_ERROR) this.logger.error(`${failed} (${failures} rounds in a row)`);
       else this.warn(failed);
