@@ -206,7 +206,7 @@ export function capabilitiesTests(ledger?: Partial<LedgerProfile>, options?: Cap
       const { address, addressFormat } = contract;
       const respelled = respellContractAddress(address, addressFormat);
       if (respelled === address) {
-        // opaque addresses have a single spelling, so there is nothing to compare
+        // url and opaque addresses have a single spelling, so there is nothing to compare
         return;
       }
       expect(sameContract({ address: respelled, addressFormat }, { address, addressFormat })).toBe(true);
