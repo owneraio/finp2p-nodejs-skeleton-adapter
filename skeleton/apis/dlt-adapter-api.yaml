@@ -1918,12 +1918,12 @@ components:
           description: 'execution instruction sequence number'
         contract:
           type: 'string'
-          description: 'The contract the instruction must run through, its address as the asset''s list gives it under the instruction. A SWAP, and a settlement instruction the plan carries once for every leg, carry the first asset''s spelling, so compare it with your listed addresses after normalizing both by the format in `contractFormat`. Sent only when the router chose a contract; a native instruction sends neither `contract` nor `contractFormat`.'
+          description: 'The contract the instruction must run through, with its address exactly as your list gives it for the asset this instruction runs on (for a SWAP, the asset of the leg your organization executes). You can compare it with your listed addresses as sent. Sent only when the router chose a contract; a native instruction sends neither `contract` nor `contractFormat`.'
           pattern: '.*\S.*'
           x-autoMinLength: true
         contractFormat:
           $ref: 'common-external-components.yaml#/components/schemas/contractAddressFormat'
-          description: 'The format of `contract`, so that an adapter can normalize and compare the address without guessing. Sent with `contract`; absent when `contract` is absent.'
+          description: 'The format of `contract`, as your list gives it. Sent with `contract`; absent when `contract` is absent.'
     operationStatus:
       type: 'object'
       oneOf:

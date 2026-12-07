@@ -1025,9 +1025,9 @@ export interface components {
              * @description execution instruction sequence number
              */
       instructionSequenceNumber: number;
-      /** @description The contract the instruction must run through, its address as the asset's list gives it under the instruction. A SWAP, and a settlement instruction the plan carries once for every leg, carry the first asset's spelling, so compare it with your listed addresses after normalizing both by the format in `contractFormat`. Sent only when the router chose a contract; a native instruction sends neither `contract` nor `contractFormat`. */
+      /** @description The contract the instruction must run through, with its address exactly as your list gives it for the asset this instruction runs on (for a SWAP, the asset of the leg your organization executes). You can compare it with your listed addresses as sent. Sent only when the router chose a contract; a native instruction sends neither `contract` nor `contractFormat`. */
       contract?: string;
-      /** @description The format of `contract`, so that an adapter can normalize and compare the address without guessing. Sent with `contract`; absent when `contract` is absent. */
+      /** @description The format of `contract`, as your list gives it. Sent with `contract`; absent when `contract` is absent. */
       contractFormat?: components['schemas']['contractAddressFormat'];
     };
     operationStatus: components['schemas']['operationStatusCreateAsset'] | components['schemas']['operationStatusDeposit'] | components['schemas']['operationStatusReceipt'] | components['schemas']['operationStatusApproval'] | components['schemas']['operationStatusAccount'] | components['schemas']['operationStatusSwap'];
@@ -1731,13 +1731,15 @@ export interface components {
       code: string;
     };
     /**
-         * @description How a contract address is written, and so how two addresses are compared. Two addresses name the same contract when their formats match and they are equal once both are normalized by that format. An address that does not normalize equals nothing, itself included.
+         * @description How a contract address is written, and so how it is checked. Two addresses name the same contract only when their formats match and the addresses are equal byte for byte, so two spellings of one address (an eip155 address in two letter cases, `https://Swap.Example.com:443` and `https://swap.example.com/`) are two contracts. An address that is not valid for its format equals nothing, itself included.
          *
          *     Every format: the address is valid UTF-8, has no Unicode control or format characters (a leading byte order mark included) and is at most 1024 bytes.
          *
-         *     - caip10: a CAIP-10 account id (namespace:reference:address). The namespace is lowercased, an eip155 account (0x and 40 hex digits) is lowercased, other parts are kept as sent. An eip155 chain reference is a positive decimal number with no leading zero.
-         *     - url: an absolute URL with a scheme. The scheme and host are lowercased (ASCII letters only), leading zeros of a numeric port are dropped, and port 80 on http and 443 on https are dropped. An empty port is dropped. An empty path after the host becomes `/`. Path bytes that need it (space, non-ASCII) are percent-encoded. A port above 65535 is invalid. An http or https host is not empty, a bracketed host is an IPv6 literal, and an escaped host decodes to valid UTF-8. Dot segments are not resolved. Percent-encoding is normalized in the path and the opaque part. The query is kept as sent. User info and a fragment are not allowed.
-         *     - opaque: any other identifier, compared exactly.
+         *     - caip10: a CAIP-10 account id (namespace:reference:address). For eip155 the chain reference is a positive decimal number with no leading zero and the account is 0x and 40 hex digits.
+         *     - url: an absolute URL with a scheme. An http or https host is not empty, a bracketed host is an IPv6 literal, an escaped host decodes to valid UTF-8, a port is at most 65535, and the query and the opaque part carry valid percent escapes. User info and a fragment are not allowed.
+         *     - opaque: any other identifier, with no leading or trailing spaces.
+         *
+         *     The reference implementation is the Go package github.com/owneraio/pkg/contractaddress.
          * @enum {string}
          */
     contractAddressFormat: 'caip10' | 'url' | 'opaque';
