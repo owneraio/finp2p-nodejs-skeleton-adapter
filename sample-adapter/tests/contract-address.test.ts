@@ -8,193 +8,176 @@ import * as sample from '../src/services/inmemory/contract-address';
 const EVM_CHECKSUM = '0x5FbDB2315678afecb367f032d93F642f64180aa3';
 const EVM_LOWER = '0x5fbdb2315678afecb367f032d93f642f64180aa3';
 
-type NormalizeCase = { name: string; format: ContractAddressFormat; address: string; want?: string };
+type ValidityCase = { name: string; format: ContractAddressFormat; address: string; valid: boolean };
 
-/** want is absent when the address is not valid for its format. */
-const normalizeCases: NormalizeCase[] = [
+const validityCases: ValidityCase[] = [
   // caip10
-  { name: 'eip155 address is lowercased', format: 'caip10', address: `eip155:1:${EVM_CHECKSUM}`, want: `eip155:1:${EVM_LOWER}` },
-  { name: 'namespace is lowercased', format: 'caip10', address: `EIP155:137:${EVM_LOWER}`, want: `eip155:137:${EVM_LOWER}` },
+  { name: 'eip155 checksum address', format: 'caip10', address: `eip155:1:${EVM_CHECKSUM}`, valid: true },
+  { name: 'uppercase namespace', format: 'caip10', address: `EIP155:137:${EVM_LOWER}`, valid: true },
   {
-    name: 'other namespaces keep the address case',
+    name: 'other namespace with a mixed-case address',
     format: 'caip10',
     address: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAaKv',
-    want: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAaKv',
+    valid: true,
   },
-  { name: 'reference keeps its case', format: 'caip10', address: 'cosmos:Cosmoshub-4:abc', want: 'cosmos:Cosmoshub-4:abc' },
-  { name: 'short eip155 address', format: 'caip10', address: 'eip155:1:0x123' },
-  { name: 'eip155 address without 0x', format: 'caip10', address: `eip155:1:${EVM_LOWER.slice(2)}00` },
-  { name: 'missing account part', format: 'caip10', address: 'eip155:1' },
-  { name: 'namespace too short', format: 'caip10', address: 'ab:1:x' },
-  { name: 'caip10 with spaces', format: 'caip10', address: ` eip155:1:${EVM_LOWER}` },
+  { name: 'mixed-case reference', format: 'caip10', address: 'cosmos:Cosmoshub-4:abc', valid: true },
+  { name: 'short eip155 address', format: 'caip10', address: 'eip155:1:0x123', valid: false },
+  { name: 'eip155 address without 0x', format: 'caip10', address: `eip155:1:${EVM_LOWER.slice(2)}00`, valid: false },
+  { name: 'missing account part', format: 'caip10', address: 'eip155:1', valid: false },
+  { name: 'namespace too short', format: 'caip10', address: 'ab:1:x', valid: false },
+  { name: 'caip10 with spaces', format: 'caip10', address: ` eip155:1:${EVM_LOWER}`, valid: false },
 
   // url
-  { name: 'kept as written: https://Swap.Example.com:443', format: 'url', address: 'https://Swap.Example.com:443', want: 'https://Swap.Example.com:443' },
-  { name: 'root slash already there', format: 'url', address: 'https://swap.example.com/', want: 'https://swap.example.com/' },
-  { name: 'kept as written: HTTP://X.com:80/a', format: 'url', address: 'HTTP://X.com:80/a', want: 'HTTP://X.com:80/a' },
-  { name: 'other ports kept', format: 'url', address: 'https://x.com:8443/a', want: 'https://x.com:8443/a' },
-  { name: 'http port on https kept', format: 'url', address: 'https://x.com:80/a', want: 'https://x.com:80/a' },
-  { name: 'ws default port kept', format: 'url', address: 'wss://x.com:443/a', want: 'wss://x.com:443/a' },
-  { name: 'kept as written: https://x.com:/a', format: 'url', address: 'https://x.com:/a', want: 'https://x.com:/a' },
-  { name: 'trailing slash on a path kept', format: 'url', address: 'https://x.com/v1/', want: 'https://x.com/v1/' },
-  { name: 'no trailing slash on a path kept', format: 'url', address: 'https://x.com/v1', want: 'https://x.com/v1' },
-  { name: 'dot segments kept', format: 'url', address: 'https://x.com/a/./b/../c', want: 'https://x.com/a/./b/../c' },
-  { name: 'dot segments above the root kept', format: 'url', address: 'https://x.com/../a/..', want: 'https://x.com/../a/..' },
-  { name: 'kept as written: https://x.com/%7euser/%2f', format: 'url', address: 'https://x.com/%7euser/%2f', want: 'https://x.com/%7euser/%2f' },
-  { name: 'kept as written: https://x.com/a/%2E%2E/b', format: 'url', address: 'https://x.com/a/%2E%2E/b', want: 'https://x.com/a/%2E%2E/b' },
-  { name: 'kept as written: https://x.com/admin/%2e%2e/swap', format: 'url', address: 'https://x.com/admin/%2e%2e/swap', want: 'https://x.com/admin/%2e%2e/swap' },
-  { name: 'empty segments kept', format: 'url', address: 'https://x.com//a', want: 'https://x.com//a' },
-  { name: 'kept as written: https://X.com?b=C&a=%7e', format: 'url', address: 'https://X.com?b=C&a=%7e', want: 'https://X.com?b=C&a=%7e' },
-  { name: 'empty query kept', format: 'url', address: 'https://x.com/a?', want: 'https://x.com/a?' },
-  { name: 'kept as written: https://[::1]:443/a', format: 'url', address: 'https://[::1]:443/a', want: 'https://[::1]:443/a' },
-  { name: 'file URL with empty host', format: 'url', address: 'file:///etc/hosts', want: 'file:///etc/hosts' },
-  { name: 'kept as written: URN:isbn:0451450523', format: 'url', address: 'URN:isbn:0451450523', want: 'URN:isbn:0451450523' },
-  { name: 'mailto kept', format: 'url', address: 'mailto:a@b.com?subject=X', want: 'mailto:a@b.com?subject=X' },
-  { name: 'kept as written: urn:example:%2f', format: 'url', address: 'urn:example:%2f', want: 'urn:example:%2f' },
-  { name: 'kept as written: mailto:%41@b.com', format: 'url', address: 'mailto:%41@b.com', want: 'mailto:%41@b.com' },
-  { name: 'path with no authority keeps its dot segments', format: 'url', address: 'foo:/a/./b', want: 'foo:/a/./b' },
-  { name: 'path with no authority and a double slash', format: 'url', address: 'foo:/.//x', want: 'foo:/.//x' },
-  { name: 'kept as written: https://x.com/a b', format: 'url', address: 'https://x.com/a b', want: 'https://x.com/a b' },
-  { name: 'no scheme', format: 'url', address: 'www.google.com' },
-  { name: 'relative path', format: 'url', address: '/v1/swap' },
-  { name: 'fragment', format: 'url', address: 'https://x.com/a#top' },
-  { name: 'empty fragment', format: 'url', address: 'https://x.com/a#' },
-  { name: 'user info', format: 'url', address: 'https://user:pw@x.com/' },
-  { name: 'nothing after the scheme', format: 'url', address: 'https:' },
-  { name: 'control character', format: 'url', address: 'https://x.com/\x7f' },
-  { name: 'url with spaces', format: 'url', address: 'https://x.com/ ' },
-  { name: 'bad percent escape in the path', format: 'url', address: 'https://x.com/%zz' },
-  { name: 'http path with no authority', format: 'url', address: 'https:/.//swap.example.com/v1' },
-  { name: 'empty authority keeps a double-slash path', format: 'url', address: 'file:////a', want: 'file:////a' },
-  { name: 'IPv6 zone in the host', format: 'url', address: 'http://[fe80::1%25en0]/a' },
-  { name: 'escaped percent in the host', format: 'url', address: 'https://ex%25ample.com/' },
-  { name: 'unbracketed IPv6 host', format: 'url', address: 'http://::1/a' },
-  { name: 'unbracketed colons with no port', format: 'url', address: 'http://::/a' },
-  { name: 'bracketed IPv6 host', format: 'url', address: 'http://[::1]/a', want: 'http://[::1]/a' },
-  { name: 'invalid percent escape in the query', format: 'url', address: 'https://example.com/?x=%zz' },
-  { name: 'truncated percent escape in the query', format: 'url', address: 'https://example.com/?x=%4' },
-  { name: 'invalid percent escape in the opaque part', format: 'url', address: 'urn:example:%zz' },
-  { name: 'kept as written: https://x.example/caf\u00e9%2Fv1', format: 'url', address: 'https://x.example/caf\u00e9%2Fv1', want: 'https://x.example/caf\u00e9%2Fv1' },
-  { name: 'kept as written: https://x.example/caf\u00e9/v1', format: 'url', address: 'https://x.example/caf\u00e9/v1', want: 'https://x.example/caf\u00e9/v1' },
-  { name: 'kept as written: https://x.example/caf\u00e9%2fv1', format: 'url', address: 'https://x.example/caf\u00e9%2fv1', want: 'https://x.example/caf\u00e9%2fv1' },
-  { name: 'kept as written: https://x.example/caf\u00e9(1)', format: 'url', address: 'https://x.example/caf\u00e9(1)', want: 'https://x.example/caf\u00e9(1)' },
-  { name: 'kept as written: path literals kept beside a non-ASCII character', format: 'url', address: "https://x.example/\u00e9!'()*[]", want: "https://x.example/\u00e9!'()*[]"},
-  { name: 'kept as written: characters a path would escape', format: 'url', address: 'https://x.example/a"b<c>d\\e^f`g{h|i}j', want: 'https://x.example/a"b<c>d\\e^f`g{h|i}j' },
+  { name: 'kept as written: https://Swap.Example.com:443', format: 'url', address: 'https://Swap.Example.com:443', valid: true },
+  { name: 'root slash already there', format: 'url', address: 'https://swap.example.com/', valid: true },
+  { name: 'kept as written: HTTP://X.com:80/a', format: 'url', address: 'HTTP://X.com:80/a', valid: true },
+  { name: 'other ports kept', format: 'url', address: 'https://x.com:8443/a', valid: true },
+  { name: 'http port on https kept', format: 'url', address: 'https://x.com:80/a', valid: true },
+  { name: 'ws default port kept', format: 'url', address: 'wss://x.com:443/a', valid: true },
+  { name: 'kept as written: https://x.com:/a', format: 'url', address: 'https://x.com:/a', valid: true },
+  { name: 'trailing slash on a path kept', format: 'url', address: 'https://x.com/v1/', valid: true },
+  { name: 'no trailing slash on a path kept', format: 'url', address: 'https://x.com/v1', valid: true },
+  { name: 'dot segments kept', format: 'url', address: 'https://x.com/a/./b/../c', valid: true },
+  { name: 'dot segments above the root kept', format: 'url', address: 'https://x.com/../a/..', valid: true },
+  { name: 'kept as written: https://x.com/%7euser/%2f', format: 'url', address: 'https://x.com/%7euser/%2f', valid: true },
+  { name: 'kept as written: https://x.com/a/%2E%2E/b', format: 'url', address: 'https://x.com/a/%2E%2E/b', valid: true },
+  { name: 'kept as written: https://x.com/admin/%2e%2e/swap', format: 'url', address: 'https://x.com/admin/%2e%2e/swap', valid: true },
+  { name: 'empty segments kept', format: 'url', address: 'https://x.com//a', valid: true },
+  { name: 'kept as written: https://X.com?b=C&a=%7e', format: 'url', address: 'https://X.com?b=C&a=%7e', valid: true },
+  { name: 'empty query kept', format: 'url', address: 'https://x.com/a?', valid: true },
+  { name: 'kept as written: https://[::1]:443/a', format: 'url', address: 'https://[::1]:443/a', valid: true },
+  { name: 'file URL with empty host', format: 'url', address: 'file:///etc/hosts', valid: true },
+  { name: 'kept as written: URN:isbn:0451450523', format: 'url', address: 'URN:isbn:0451450523', valid: true },
+  { name: 'mailto kept', format: 'url', address: 'mailto:a@b.com?subject=X', valid: true },
+  { name: 'kept as written: urn:example:%2f', format: 'url', address: 'urn:example:%2f', valid: true },
+  { name: 'kept as written: mailto:%41@b.com', format: 'url', address: 'mailto:%41@b.com', valid: true },
+  { name: 'path with no authority keeps its dot segments', format: 'url', address: 'foo:/a/./b', valid: true },
+  { name: 'path with no authority and a double slash', format: 'url', address: 'foo:/.//x', valid: true },
+  { name: 'kept as written: https://x.com/a b', format: 'url', address: 'https://x.com/a b', valid: true },
+  { name: 'no scheme', format: 'url', address: 'www.google.com', valid: false },
+  { name: 'relative path', format: 'url', address: '/v1/swap', valid: false },
+  { name: 'fragment', format: 'url', address: 'https://x.com/a#top', valid: false },
+  { name: 'empty fragment', format: 'url', address: 'https://x.com/a#', valid: false },
+  { name: 'user info', format: 'url', address: 'https://user:pw@x.com/', valid: false },
+  { name: 'nothing after the scheme', format: 'url', address: 'https:', valid: false },
+  { name: 'control character', format: 'url', address: 'https://x.com/\x7f', valid: false },
+  { name: 'url with spaces', format: 'url', address: 'https://x.com/ ', valid: false },
+  { name: 'bad percent escape in the path', format: 'url', address: 'https://x.com/%zz', valid: false },
+  { name: 'http path with no authority', format: 'url', address: 'https:/.//swap.example.com/v1', valid: false },
+  { name: 'empty authority keeps a double-slash path', format: 'url', address: 'file:////a', valid: true },
+  { name: 'IPv6 zone in the host', format: 'url', address: 'http://[fe80::1%25en0]/a', valid: false },
+  { name: 'escaped percent in the host', format: 'url', address: 'https://ex%25ample.com/', valid: false },
+  { name: 'unbracketed IPv6 host', format: 'url', address: 'http://::1/a', valid: false },
+  { name: 'unbracketed colons with no port', format: 'url', address: 'http://::/a', valid: false },
+  { name: 'bracketed IPv6 host', format: 'url', address: 'http://[::1]/a', valid: true },
+  { name: 'invalid percent escape in the query', format: 'url', address: 'https://example.com/?x=%zz', valid: false },
+  { name: 'truncated percent escape in the query', format: 'url', address: 'https://example.com/?x=%4', valid: false },
+  { name: 'invalid percent escape in the opaque part', format: 'url', address: 'urn:example:%zz', valid: false },
+  { name: 'kept as written: https://x.example/caf\u00e9%2Fv1', format: 'url', address: 'https://x.example/caf\u00e9%2Fv1', valid: true },
+  { name: 'kept as written: https://x.example/caf\u00e9/v1', format: 'url', address: 'https://x.example/caf\u00e9/v1', valid: true },
+  { name: 'kept as written: https://x.example/caf\u00e9%2fv1', format: 'url', address: 'https://x.example/caf\u00e9%2fv1', valid: true },
+  { name: 'kept as written: https://x.example/caf\u00e9(1)', format: 'url', address: 'https://x.example/caf\u00e9(1)', valid: true },
+  { name: 'kept as written: path literals kept beside a non-ASCII character', format: 'url', address: "https://x.example/\u00e9!'()*[]", valid: true },
+  { name: 'kept as written: characters a path would escape', format: 'url', address: 'https://x.example/a"b<c>d\\e^f`g{h|i}j', valid: true },
 
   // url host
-  { name: 'https with an empty host', format: 'url', address: 'https:///a' },
-  { name: 'http with an empty host', format: 'url', address: 'http:///a' },
-  { name: 'https with only a port', format: 'url', address: 'https://:443/' },
-  { name: 'https with one slash', format: 'url', address: 'https:/a' },
-  { name: 'https with no slashes', format: 'url', address: 'https:a' },
-  { name: 'scheme case does not skip the host rule', format: 'url', address: 'HTTPS:///a' },
-  { name: 'file with an empty host stays valid', format: 'url', address: 'file:///x', want: 'file:///x' },
-  { name: 'other scheme with an empty host stays valid', format: 'url', address: 'foo:///x', want: 'foo:///x' },
-  { name: 'kept as written: https://EXAMPLE.Com/A', format: 'url', address: 'https://EXAMPLE.Com/A', want: 'https://EXAMPLE.Com/A' },
-  { name: 'non-ASCII host letters kept as written', format: 'url', address: 'https://\u0130.example/', want: 'https://\u0130.example/' },
-  { name: 'non-ASCII host with a final sigma kept', format: 'url', address: 'https://\u0391\u03a3.example/', want: 'https://\u0391\u03a3.example/' },
-  { name: 'non-ASCII lowercase host kept', format: 'url', address: 'https://\u00e9.example/', want: 'https://\u00e9.example/' },
-  { name: 'kept as written: https://STRA\u00dfE.Example/', format: 'url', address: 'https://STRA\u00dfE.Example/', want: 'https://STRA\u00dfE.Example/' },
-  { name: 'kept as written: https://%C3%A9.example/', format: 'url', address: 'https://%C3%A9.example/', want: 'https://%C3%A9.example/' },
-  { name: 'host byte that is not UTF-8', format: 'url', address: 'https://%C3/' },
-  { name: 'host byte 0xFF', format: 'url', address: 'https://%FF/' },
-  { name: 'host with an encoded zero-width space', format: 'url', address: 'https://a%E2%80%8Bb.example/' },
-  { name: 'host with an encoded byte order mark', format: 'url', address: 'https://%EF%BB%BFgate.example/' },
-  { name: 'host with an encoded C1 control', format: 'url', address: 'https://a%C2%85b.example/' },
-  { name: 'bracketed IPv4 host', format: 'url', address: 'http://[1.2.3.4]/a' },
-  { name: 'double opening bracket', format: 'url', address: 'http://[[::1]/a' },
-  { name: 'double closing bracket', format: 'url', address: 'http://[::1]]/a' },
-  { name: 'bracketed name', format: 'url', address: 'http://[example.com]/a' },
-  { name: 'empty brackets', format: 'url', address: 'http://[]/a' },
-  { name: 'stray closing bracket', format: 'url', address: 'http://a]b/' },
-  { name: 'stray opening bracket', format: 'url', address: 'http://a[b/' },
-  { name: 'bracket in the middle of a host', format: 'url', address: 'http://a[::1]/' },
-  { name: 'text after the closing bracket', format: 'url', address: 'http://[::1]x/' },
-  { name: 'kept as written: http://[FE80::A]/a', format: 'url', address: 'http://[FE80::A]/a', want: 'http://[FE80::A]/a' },
-  { name: 'IPv4-mapped IPv6 literal', format: 'url', address: 'http://[::ffff:1.2.3.4]/a', want: 'http://[::ffff:1.2.3.4]/a' },
+  { name: 'https with an empty host', format: 'url', address: 'https:///a', valid: false },
+  { name: 'http with an empty host', format: 'url', address: 'http:///a', valid: false },
+  { name: 'https with only a port', format: 'url', address: 'https://:443/', valid: false },
+  { name: 'https with one slash', format: 'url', address: 'https:/a', valid: false },
+  { name: 'https with no slashes', format: 'url', address: 'https:a', valid: false },
+  { name: 'scheme case does not skip the host rule', format: 'url', address: 'HTTPS:///a', valid: false },
+  { name: 'file with an empty host stays valid', format: 'url', address: 'file:///x', valid: true },
+  { name: 'other scheme with an empty host stays valid', format: 'url', address: 'foo:///x', valid: true },
+  { name: 'kept as written: https://EXAMPLE.Com/A', format: 'url', address: 'https://EXAMPLE.Com/A', valid: true },
+  { name: 'non-ASCII host letters kept as written', format: 'url', address: 'https://\u0130.example/', valid: true },
+  { name: 'non-ASCII host with a final sigma kept', format: 'url', address: 'https://\u0391\u03a3.example/', valid: true },
+  { name: 'non-ASCII lowercase host kept', format: 'url', address: 'https://\u00e9.example/', valid: true },
+  { name: 'kept as written: https://STRA\u00dfE.Example/', format: 'url', address: 'https://STRA\u00dfE.Example/', valid: true },
+  { name: 'kept as written: https://%C3%A9.example/', format: 'url', address: 'https://%C3%A9.example/', valid: true },
+  { name: 'host byte that is not UTF-8', format: 'url', address: 'https://%C3/', valid: false },
+  { name: 'host byte 0xFF', format: 'url', address: 'https://%FF/', valid: false },
+  { name: 'host with an encoded zero-width space', format: 'url', address: 'https://a%E2%80%8Bb.example/', valid: false },
+  { name: 'host with an encoded byte order mark', format: 'url', address: 'https://%EF%BB%BFgate.example/', valid: false },
+  { name: 'host with an encoded C1 control', format: 'url', address: 'https://a%C2%85b.example/', valid: false },
+  { name: 'bracketed IPv4 host', format: 'url', address: 'http://[1.2.3.4]/a', valid: false },
+  { name: 'double opening bracket', format: 'url', address: 'http://[[::1]/a', valid: false },
+  { name: 'double closing bracket', format: 'url', address: 'http://[::1]]/a', valid: false },
+  { name: 'bracketed name', format: 'url', address: 'http://[example.com]/a', valid: false },
+  { name: 'empty brackets', format: 'url', address: 'http://[]/a', valid: false },
+  { name: 'stray closing bracket', format: 'url', address: 'http://a]b/', valid: false },
+  { name: 'stray opening bracket', format: 'url', address: 'http://a[b/', valid: false },
+  { name: 'bracket in the middle of a host', format: 'url', address: 'http://a[::1]/', valid: false },
+  { name: 'text after the closing bracket', format: 'url', address: 'http://[::1]x/', valid: false },
+  { name: 'kept as written: http://[FE80::A]/a', format: 'url', address: 'http://[FE80::A]/a', valid: true },
+  { name: 'IPv4-mapped IPv6 literal', format: 'url', address: 'http://[::ffff:1.2.3.4]/a', valid: true },
 
   // url port
-  { name: 'kept as written: https://x.com:0443/a', format: 'url', address: 'https://x.com:0443/a', want: 'https://x.com:0443/a' },
-  { name: 'kept as written: http://x.com:0080/a', format: 'url', address: 'http://x.com:0080/a', want: 'http://x.com:0080/a' },
-  { name: 'kept as written: https://x.com:08443/a', format: 'url', address: 'https://x.com:08443/a', want: 'https://x.com:08443/a' },
-  { name: 'kept as written: https://x.com:0080/a', format: 'url', address: 'https://x.com:0080/a', want: 'https://x.com:0080/a' },
-  { name: 'default port of another scheme kept', format: 'url', address: 'foo://x.com:443/a', want: 'foo://x.com:443/a' },
-  { name: 'port zero kept', format: 'url', address: 'https://x.com:0/a', want: 'https://x.com:0/a' },
-  { name: 'kept as written: https://x.com:000/a', format: 'url', address: 'https://x.com:000/a', want: 'https://x.com:000/a' },
-  { name: 'highest port', format: 'url', address: 'https://x.com:65535/a', want: 'https://x.com:65535/a' },
-  { name: 'port above the highest', format: 'url', address: 'https://x.com:65536/a' },
-  { name: 'port above the highest after zeros', format: 'url', address: 'https://x.com:0065536/a' },
-  { name: 'very long port', format: 'url', address: 'https://x.com:99999999999999999999999/a' },
-  { name: 'port too large on a non-default scheme', format: 'url', address: 'foo://x.com:70000/a' },
-  { name: 'kept as written: https://[::1]:0443/a', format: 'url', address: 'https://[::1]:0443/a', want: 'https://[::1]:0443/a' },
+  { name: 'kept as written: https://x.com:0443/a', format: 'url', address: 'https://x.com:0443/a', valid: true },
+  { name: 'kept as written: http://x.com:0080/a', format: 'url', address: 'http://x.com:0080/a', valid: true },
+  { name: 'kept as written: https://x.com:08443/a', format: 'url', address: 'https://x.com:08443/a', valid: true },
+  { name: 'kept as written: https://x.com:0080/a', format: 'url', address: 'https://x.com:0080/a', valid: true },
+  { name: 'default port of another scheme kept', format: 'url', address: 'foo://x.com:443/a', valid: true },
+  { name: 'port zero kept', format: 'url', address: 'https://x.com:0/a', valid: true },
+  { name: 'kept as written: https://x.com:000/a', format: 'url', address: 'https://x.com:000/a', valid: true },
+  { name: 'highest port', format: 'url', address: 'https://x.com:65535/a', valid: true },
+  { name: 'port above the highest', format: 'url', address: 'https://x.com:65536/a', valid: false },
+  { name: 'port above the highest after zeros', format: 'url', address: 'https://x.com:0065536/a', valid: false },
+  { name: 'very long port', format: 'url', address: 'https://x.com:99999999999999999999999/a', valid: false },
+  { name: 'port too large on a non-default scheme', format: 'url', address: 'foo://x.com:70000/a', valid: false },
+  { name: 'kept as written: https://[::1]:0443/a', format: 'url', address: 'https://[::1]:0443/a', valid: true },
 
   // text rules, every format
-  { name: 'url with a NUL', format: 'url', address: 'https://x.com/a\x00b' },
-  { name: 'url with a zero-width space', format: 'url', address: 'https://x.com/a\u200bb' },
-  { name: 'url with a bidi override', format: 'url', address: 'https://x.com/\u202ea' },
-  { name: 'url with a leading BOM', format: 'url', address: '\ufeffhttps://x.com/' },
-  { name: 'url with a lone surrogate', format: 'url', address: 'https://x.com/\ud800' },
-  { name: 'kept as written: https://x.com/caf\u00e9', format: 'url', address: 'https://x.com/caf\u00e9', want: 'https://x.com/caf\u00e9' },
-  { name: 'kept as written: https://\u00e9.example/\u4e2d', format: 'url', address: 'https://\u00e9.example/\u4e2d', want: 'https://\u00e9.example/\u4e2d' },
-  { name: 'url at the length limit', format: 'url', address: `https://x.com/${'a'.repeat(1024 - 'https://x.com/'.length)}`, want: `https://x.com/${'a'.repeat(1024 - 'https://x.com/'.length)}` },
-  { name: 'a non-ASCII path within the byte limit is kept as written', format: 'url', address: `https://x.example/${'\u00e9'.repeat(500)}`, want: `https://x.example/${'\u00e9'.repeat(500)}` },
-  { name: 'a non-ASCII path over the byte limit', format: 'url', address: `https://x.example/${'\u00e9'.repeat(504)}` },
-  { name: 'url over the length limit', format: 'url', address: `https://x.com/${'a'.repeat(1025 - 'https://x.com/'.length)}` },
-  { name: 'url of many short dot segments over the limit', format: 'url', address: `https://x.com/${'a/../'.repeat(300)}` },
-  { name: 'caip10 with a NUL', format: 'caip10', address: `eip155:1:${EVM_LOWER}\x00` },
-  { name: 'caip10 with a zero-width space', format: 'caip10', address: `eip155:1:${EVM_LOWER}\u200b` },
-  { name: 'caip10 over the length limit', format: 'caip10', address: 'a'.repeat(1025) },
+  { name: 'url with a NUL', format: 'url', address: 'https://x.com/a\x00b', valid: false },
+  { name: 'url with a zero-width space', format: 'url', address: 'https://x.com/a\u200bb', valid: false },
+  { name: 'url with a bidi override', format: 'url', address: 'https://x.com/\u202ea', valid: false },
+  { name: 'url with a leading BOM', format: 'url', address: '\ufeffhttps://x.com/', valid: false },
+  { name: 'url with a lone surrogate', format: 'url', address: 'https://x.com/\ud800', valid: false },
+  { name: 'kept as written: https://x.com/caf\u00e9', format: 'url', address: 'https://x.com/caf\u00e9', valid: true },
+  { name: 'kept as written: https://\u00e9.example/\u4e2d', format: 'url', address: 'https://\u00e9.example/\u4e2d', valid: true },
+  { name: 'url at the length limit', format: 'url', address: `https://x.com/${'a'.repeat(1024 - 'https://x.com/'.length)}`, valid: true },
+  { name: 'a non-ASCII path within the byte limit is kept as written', format: 'url', address: `https://x.example/${'\u00e9'.repeat(500)}`, valid: true },
+  { name: 'a non-ASCII path over the byte limit', format: 'url', address: `https://x.example/${'\u00e9'.repeat(504)}`, valid: false },
+  { name: 'url over the length limit', format: 'url', address: `https://x.com/${'a'.repeat(1025 - 'https://x.com/'.length)}`, valid: false },
+  { name: 'url of many short dot segments over the limit', format: 'url', address: `https://x.com/${'a/../'.repeat(300)}`, valid: false },
+  { name: 'caip10 with a NUL', format: 'caip10', address: `eip155:1:${EVM_LOWER}\x00`, valid: false },
+  { name: 'caip10 with a zero-width space', format: 'caip10', address: `eip155:1:${EVM_LOWER}\u200b`, valid: false },
+  { name: 'caip10 over the length limit', format: 'caip10', address: 'a'.repeat(1025), valid: false },
 
   // caip10 chain reference
-  { name: 'eip155 reference zero', format: 'caip10', address: `eip155:0:${EVM_LOWER}` },
-  { name: 'eip155 reference with a leading zero', format: 'caip10', address: `eip155:01:${EVM_LOWER}` },
-  { name: 'eip155 reference in hex', format: 'caip10', address: `eip155:0x1:${EVM_LOWER}` },
-  { name: 'eip155 negative reference', format: 'caip10', address: `eip155:-1:${EVM_LOWER}` },
-  { name: 'eip155 reference with letters', format: 'caip10', address: `eip155:abc:${EVM_LOWER}` },
-  { name: 'eip155 reference with an underscore', format: 'caip10', address: `eip155:1_0:${EVM_LOWER}` },
-  { name: 'eip155 reference 10', format: 'caip10', address: `eip155:10:${EVM_LOWER}`, want: `eip155:10:${EVM_LOWER}` },
-  { name: 'eip155 uppercase namespace with a bad reference', format: 'caip10', address: `EIP155:01:${EVM_LOWER}` },
-  { name: 'other namespaces keep a zero-led reference', format: 'caip10', address: 'cosmos:01:abc', want: 'cosmos:01:abc' },
+  { name: 'eip155 reference zero', format: 'caip10', address: `eip155:0:${EVM_LOWER}`, valid: false },
+  { name: 'eip155 reference with a leading zero', format: 'caip10', address: `eip155:01:${EVM_LOWER}`, valid: false },
+  { name: 'eip155 reference in hex', format: 'caip10', address: `eip155:0x1:${EVM_LOWER}`, valid: false },
+  { name: 'eip155 negative reference', format: 'caip10', address: `eip155:-1:${EVM_LOWER}`, valid: false },
+  { name: 'eip155 reference with letters', format: 'caip10', address: `eip155:abc:${EVM_LOWER}`, valid: false },
+  { name: 'eip155 reference with an underscore', format: 'caip10', address: `eip155:1_0:${EVM_LOWER}`, valid: false },
+  { name: 'eip155 reference 10', format: 'caip10', address: `eip155:10:${EVM_LOWER}`, valid: true },
+  { name: 'eip155 uppercase namespace with a bad reference', format: 'caip10', address: `EIP155:01:${EVM_LOWER}`, valid: false },
+  { name: 'other namespaces keep a zero-led reference', format: 'caip10', address: 'cosmos:01:abc', valid: true },
 
   // opaque
-  { name: 'opaque kept exactly', format: 'opaque', address: 'Escrow-1', want: 'Escrow-1' },
-  { name: 'opaque with inner spaces', format: 'opaque', address: 'my escrow', want: 'my escrow' },
-  { name: 'opaque empty', format: 'opaque', address: '' },
-  { name: 'opaque leading space', format: 'opaque', address: ' a' },
-  { name: 'opaque trailing tab', format: 'opaque', address: 'a\t' },
-  { name: 'opaque with a NUL', format: 'opaque', address: 'a\x00b' },
-  { name: 'opaque with an inner tab', format: 'opaque', address: 'a\tb' },
-  { name: 'opaque with a newline', format: 'opaque', address: 'a\nb' },
-  { name: 'opaque with DEL', format: 'opaque', address: 'a\x7fb' },
-  { name: 'opaque with a C1 control', format: 'opaque', address: 'a\u0085b' },
-  { name: 'opaque with a zero-width space', format: 'opaque', address: 'a\u200bb' },
-  { name: 'opaque with a zero-width joiner', format: 'opaque', address: 'a\u200db' },
-  { name: 'opaque with a bidi mark', format: 'opaque', address: 'a\u200eb' },
-  { name: 'opaque with a soft hyphen', format: 'opaque', address: 'a\u00adb' },
-  { name: 'opaque with a leading BOM', format: 'opaque', address: '\ufeffabc' },
-  { name: 'opaque with a lone surrogate', format: 'opaque', address: 'a\ud800b' },
-  { name: 'opaque with the replacement character', format: 'opaque', address: 'a\ufffdb', want: 'a\ufffdb' },
-  { name: 'opaque non-ASCII letters', format: 'opaque', address: 'Escrow-\u00e9\u4e2d', want: 'Escrow-\u00e9\u4e2d' },
-  { name: 'opaque at the length limit', format: 'opaque', address: 'a'.repeat(1024), want: 'a'.repeat(1024) },
-  { name: 'opaque over the length limit', format: 'opaque', address: 'a'.repeat(1025) },
-  { name: 'opaque multibyte over the byte limit', format: 'opaque', address: '\u00e9'.repeat(513) },
-  { name: 'opaque multibyte at the byte limit', format: 'opaque', address: '\u00e9'.repeat(512), want: '\u00e9'.repeat(512) },
-];
-
-const canonicalCases: { name: string; format: ContractAddressFormat; address: string }[] = [
-  { name: 'lowercase eip155', format: 'caip10', address: `eip155:1:${EVM_LOWER}` },
-  { name: 'eip155 on a long chain id', format: 'caip10', address: `eip155:11155111:${EVM_LOWER}` },
-  { name: 'solana', format: 'caip10', address: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp:7S3P4HxJpyyigGzodYwHtCxZyUQe9JiBMHyRWXArAaKv' },
-  { name: 'https with a path', format: 'url', address: 'https://swap.example.com/v1/swap' },
-  { name: 'escaped slash and non-ASCII path', format: 'url', address: 'https://x.example/caf%C3%A9%2Fv1' },
-  { name: 'https root', format: 'url', address: 'https://swap.example.com/' },
-  { name: 'https with a custom port and query', format: 'url', address: 'https://swap.example.com:8443/v1?a=b' },
-  { name: 'http', format: 'url', address: 'http://localhost:8080/a' },
-  { name: 'https IPv6 host', format: 'url', address: 'https://[::1]:8443/a' },
-  { name: 'urn', format: 'url', address: 'urn:isbn:0451450523' },
-  { name: 'file', format: 'url', address: 'file:///etc/hosts' },
-  { name: 'opaque id', format: 'opaque', address: 'Escrow-1' },
-  { name: 'opaque uuid', format: 'opaque', address: '123e4567-e89b-12d3-a456-426614174000' },
+  { name: 'opaque kept exactly', format: 'opaque', address: 'Escrow-1', valid: true },
+  { name: 'opaque with inner spaces', format: 'opaque', address: 'my escrow', valid: true },
+  { name: 'opaque empty', format: 'opaque', address: '', valid: false },
+  { name: 'opaque leading space', format: 'opaque', address: ' a', valid: false },
+  { name: 'opaque trailing tab', format: 'opaque', address: 'a\t', valid: false },
+  { name: 'opaque with a NUL', format: 'opaque', address: 'a\x00b', valid: false },
+  { name: 'opaque with an inner tab', format: 'opaque', address: 'a\tb', valid: false },
+  { name: 'opaque with a newline', format: 'opaque', address: 'a\nb', valid: false },
+  { name: 'opaque with DEL', format: 'opaque', address: 'a\x7fb', valid: false },
+  { name: 'opaque with a C1 control', format: 'opaque', address: 'a\u0085b', valid: false },
+  { name: 'opaque with a zero-width space', format: 'opaque', address: 'a\u200bb', valid: false },
+  { name: 'opaque with a zero-width joiner', format: 'opaque', address: 'a\u200db', valid: false },
+  { name: 'opaque with a bidi mark', format: 'opaque', address: 'a\u200eb', valid: false },
+  { name: 'opaque with a soft hyphen', format: 'opaque', address: 'a\u00adb', valid: false },
+  { name: 'opaque with a leading BOM', format: 'opaque', address: '\ufeffabc', valid: false },
+  { name: 'opaque with a lone surrogate', format: 'opaque', address: 'a\ud800b', valid: false },
+  { name: 'opaque with the replacement character', format: 'opaque', address: 'a\ufffdb', valid: true },
+  { name: 'opaque non-ASCII letters', format: 'opaque', address: 'Escrow-\u00e9\u4e2d', valid: true },
+  { name: 'opaque at the length limit', format: 'opaque', address: 'a'.repeat(1024), valid: true },
+  { name: 'opaque over the length limit', format: 'opaque', address: 'a'.repeat(1025), valid: false },
+  { name: 'opaque multibyte over the byte limit', format: 'opaque', address: '\u00e9'.repeat(513), valid: false },
+  { name: 'opaque multibyte at the byte limit', format: 'opaque', address: '\u00e9'.repeat(512), valid: true },
 ];
 
 type EqualCase = { name: string; a: [ContractAddressFormat, string]; b: [ContractAddressFormat, string]; want: boolean };
@@ -223,7 +206,9 @@ const equalCases: EqualCase[] = [
   { name: 'opaque with and without a zero-width space', a: ['opaque', 'a\u200bb'], b: ['opaque', 'ab'], want: false },
   { name: 'identical opaque over the length limit', a: ['opaque', 'a'.repeat(1025)], b: ['opaque', 'a'.repeat(1025)], want: false },
   { name: 'trailing slash on a path differs', a: ['url', 'https://x.com/v1'], b: ['url', 'https://x.com/v1/'], want: false },
-  { name: 'eip155 checksum and lowercase', a: ['caip10', `eip155:1:${EVM_CHECKSUM}`], b: ['caip10', `eip155:1:${EVM_LOWER}`], want: true },
+  { name: 'eip155 checksum and lowercase differ', a: ['caip10', `eip155:1:${EVM_CHECKSUM}`], b: ['caip10', `eip155:1:${EVM_LOWER}`], want: false },
+  { name: 'identical eip155 checksum addresses', a: ['caip10', `eip155:1:${EVM_CHECKSUM}`], b: ['caip10', `eip155:1:${EVM_CHECKSUM}`], want: true },
+  { name: 'namespace letter case differs', a: ['caip10', `EIP155:1:${EVM_LOWER}`], b: ['caip10', `eip155:1:${EVM_LOWER}`], want: false },
   { name: 'same eip155 address on another chain', a: ['caip10', `eip155:1:${EVM_LOWER}`], b: ['caip10', `eip155:137:${EVM_LOWER}`], want: false },
   { name: 'opaque compares letter case', a: ['opaque', 'escrow-1'], b: ['opaque', 'Escrow-1'], want: false },
   { name: 'opaque identical', a: ['opaque', 'escrow-1'], b: ['opaque', 'escrow-1'], want: true },
@@ -235,38 +220,13 @@ const equalCases: EqualCase[] = [
 describe.each([
   ['adapter-tests', suite],
   ['sample-adapter', sample],
-])('contract address normalization in %s', (_name, impl) => {
-  test.each(normalizeCases)('normalize: $name', ({ format, address, want }) => {
-    const got = impl.normalizeContractAddress(address, format);
-
-    expect(got).toBe(want);
-    expect(impl.isValidContractAddress(address, format)).toBe(want !== undefined);
-    if (want !== undefined) {
-      expect(impl.normalizeContractAddress(want, format)).toBe(want);
-    }
+])('contract address checks in %s', (_name, impl) => {
+  test.each(validityCases)('valid: $name', ({ format, address, valid }) => {
+    expect(impl.isValidContractAddress(address, format)).toBe(valid);
   });
 
-  test.each(canonicalCases)('canonical form unchanged: $name', ({ format, address }) => {
-    expect(impl.normalizeContractAddress(address, format)).toBe(address);
-  });
-
-  test.each(normalizeCases)('equal agrees with normalize: $name', ({ format, address, want }) => {
-    const same = impl.sameContract({ address, addressFormat: format }, { address, addressFormat: format });
-
-    expect(same).toBe(want !== undefined);
-    if (want !== undefined) {
-      expect(impl.sameContract({ address, addressFormat: format }, { address: want, addressFormat: format })).toBe(true);
-    }
-  });
-
-  test.each(normalizeCases)('normalizing twice changes nothing: $name', ({ format, address }) => {
-    const once = impl.normalizeContractAddress(address, format);
-    if (once === undefined) {
-      return;
-    }
-
-    expect(impl.normalizeContractAddress(once, format)).toBe(once);
-    expect(Buffer.byteLength(once, 'utf8')).toBeLessThanOrEqual(1024);
+  test.each(validityCases)('equals itself only when valid: $name', ({ format, address, valid }) => {
+    expect(impl.sameContract({ address, addressFormat: format }, { address, addressFormat: format })).toBe(valid);
   });
 
   test.each(equalCases)('equal: $name', ({ a, b, want }) => {
@@ -278,29 +238,13 @@ describe.each([
   });
 });
 
-describe('both normalizers agree', () => {
-  test.each(normalizeCases)('$name', ({ format, address }) => {
-    expect(sample.normalizeContractAddress(address, format)).toBe(suite.normalizeContractAddress(address, format));
+describe('both validators agree', () => {
+  test.each(validityCases)('$name', ({ format, address }) => {
+    expect(sample.isValidContractAddress(address, format)).toBe(suite.isValidContractAddress(address, format));
   });
 });
 
-describe('respell and unlisted helpers', () => {
-  test.each([
-    { name: 'url', format: 'url' as const, address: 'https://Straße.Example:443/a' },
-    { name: 'opaque', format: 'opaque' as const, address: 'Escrow-1' },
-  ])('respell: a $name address has one spelling', ({ format, address }) => {
-    expect(suite.respellContractAddress(address, format)).toBe(address);
-  });
-
-  test('respell: an eip155 address in another letter case is the same contract', () => {
-    const address = `eip155:137:${EVM_LOWER}`;
-
-    const got = suite.respellContractAddress(address, 'caip10');
-
-    expect(got).not.toBe(address);
-    expect(suite.sameContract({ address: got, addressFormat: 'caip10' }, { address, addressFormat: 'caip10' })).toBe(true);
-  });
-
+describe('unlisted helper', () => {
   test.each([
     { name: 'caip10 eip155', format: 'caip10' as const, address: `eip155:137:${EVM_LOWER}`, prefix: 'eip155:137:0x' },
     { name: 'caip10 other namespace', format: 'caip10' as const, address: 'cosmos:Cosmoshub-4:abc', prefix: 'cosmos:Cosmoshub-4:not-listed-' },

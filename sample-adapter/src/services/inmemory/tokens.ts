@@ -101,7 +101,7 @@ export class TokenServiceImpl extends CommonServiceImpl implements TokenService 
     logger.info(`Transferring ${quantity} of ${asset.assetId} from ${source.finId} to ${destination.finId}`);
 
     // the router sends back the address of a contract the asset lists, or none for a native instruction;
-    // the address is compared after normalizing by its format, and anything else is refused
+    // the address is compared byte for byte, and anything else is refused
     const refusal = contractRefusal(sampleCapabilities(), INSTRUCTION_TRANSFER, exCtx);
     if (refusal !== undefined) {
       return failedReceiptOperation(1, refusal);
