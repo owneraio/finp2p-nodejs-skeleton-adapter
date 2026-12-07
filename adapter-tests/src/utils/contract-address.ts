@@ -35,19 +35,16 @@ const validEscapes = (s: string): boolean => {
   return true;
 };
 
-const normalizeCaip10 = (address: string): string | undefined => {
+const validCaip10 = (address: string): boolean => {
   const parts = CAIP10.exec(address);
   if (!parts) {
-    return undefined;
+    return false;
   }
-  const namespace = lowerAscii(parts[1]);
-  if (namespace !== 'eip155') {
-    return `${namespace}:${parts[2]}:${parts[3]}`;
+  if (lowerAscii(parts[1]) !== 'eip155') {
+    return true;
   }
   // an eip155 chain reference is a decimal number without leading zeros
-  return EIP155_REFERENCE.test(parts[2]) && EIP155_ACCOUNT.test(parts[3])
-    ? `${namespace}:${parts[2]}:${parts[3].toLowerCase()}`
-    : undefined;
+  return EIP155_REFERENCE.test(parts[2]) && EIP155_ACCOUNT.test(parts[3]);
 };
 
 const validOptionalPort = (port: string): boolean => port === '' || /^:\d*$/.test(port);
@@ -171,56 +168,32 @@ const validUrl = (address: string): boolean => {
   return validEscapes(rest);
 };
 
-const normalizeByFormat = (address: string, format: ContractAddressFormat): string | undefined => {
+/**
+ * True when the address is valid for its format. Every format: at most 1024 bytes, valid UTF-8,
+ * no control or format characters. caip10: namespace:reference:address, and for eip155 a decimal
+ * chain reference without leading zeros and an account of 0x and 40 hex digits. url: an absolute
+ * URL the router accepts. opaque: no leading or trailing spaces.
+ */
+export const isValidContractAddress = (address: string, format: ContractAddressFormat): boolean => {
   if (!validText(address)) {
-    return undefined;
+    return false;
   }
   switch (format) {
-    case 'caip10': return normalizeCaip10(address);
-    case 'url': return validUrl(address) ? address : undefined;
-    case 'opaque': return trimmed(address) ? address : undefined;
-    default: return undefined;
+    case 'caip10': return validCaip10(address);
+    case 'url': return validUrl(address);
+    case 'opaque': return trimmed(address);
+    default: return false;
   }
 };
 
-/**
- * The form the router compares two addresses in, or undefined when the address is not valid
- * for its format. Every format: at most 1024 bytes, valid UTF-8, no control or format characters.
- * caip10: namespace lowercased, an eip155 account lowercased too, a decimal eip155 chain reference.
- * url and opaque: kept exactly as written.
- */
-export const normalizeContractAddress = (address: string, format: ContractAddressFormat): string | undefined =>
-  normalizeByFormat(address, format);
-
-export const isValidContractAddress = (address: string, format: ContractAddressFormat): boolean =>
-  normalizeContractAddress(address, format) !== undefined;
-
-/** Two addresses name the same contract when formats match and their compared forms are equal; an invalid address equals nothing. */
+/** Two addresses name the same contract when formats and addresses are equal byte for byte; an invalid address equals nothing. */
 export const sameContract = (
   a: { address: string; addressFormat: ContractAddressFormat },
   b: { address: string; addressFormat: ContractAddressFormat },
-): boolean => {
-  if (a.addressFormat !== b.addressFormat) {
-    return false;
-  }
-  const left = normalizeContractAddress(a.address, a.addressFormat);
-  const right = normalizeContractAddress(b.address, b.addressFormat);
-  return left !== undefined && left === right;
-};
+): boolean =>
+  a.addressFormat === b.addressFormat && a.address === b.address && isValidContractAddress(a.address, a.addressFormat);
 
 export const CONTRACT_ADDRESS_FORMATS: ContractAddressFormat[] = ['caip10', 'url', 'opaque'];
-
-const flipCase = (s: string): string => (s === s.toUpperCase() ? s.toLowerCase() : s.toUpperCase());
-
-/** Writes the same contract another way: only a caip10 address has another spelling (letter case); url and opaque are compared as written. */
-export const respellContractAddress = (address: string, format: ContractAddressFormat): string => {
-  if (format !== 'caip10') {
-    return address;
-  }
-  const [namespace, reference, account] = address.split(':');
-  const spelled = namespace.toLowerCase() === 'eip155' ? `0x${flipCase(account.slice(2))}` : account;
-  return `${flipCase(namespace)}:${reference}:${spelled}`;
-};
 
 /**
  * A well-formed address in the format of `contract` that is meant to match no listed contract;

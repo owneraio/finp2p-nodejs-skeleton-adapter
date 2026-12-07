@@ -9,7 +9,7 @@ import { ACTOR_NAMES, SCENARIOS } from './utils/test-constants';
 import { generateId } from './utils/utils';
 import { amountWithinLimits, limitsOrdered } from './utils/decimal';
 import {
-  CONTRACT_ADDRESS_FORMATS, isValidContractAddress, normalizeContractAddress, respellContractAddress, sameContract, unlistedContractAddress,
+  CONTRACT_ADDRESS_FORMATS, isValidContractAddress, sameContract, unlistedContractAddress,
 } from './utils/contract-address';
 
 type Capabilities = LedgerAPI['schemas']['instructionCapabilities'][];
@@ -25,11 +25,8 @@ const ADDRESS = /^\S(.*\S)?$/;
 const AMOUNT = /^[0-9]+(\.[0-9]+)?$/;
 const TRANSFER = 'INSTRUCTION_TRANSFER';
 
-/** The address in the form the router compares; one that does not parse stays as written. */
-const comparable = ({ address, addressFormat }: Contract) => normalizeContractAddress(address, addressFormat) ?? address;
-
-/** The contract key the router compares: its format and the normalized address. */
-const contractKey = (contract: Contract) => `${contract.addressFormat}|${comparable(contract)}`;
+/** The contract key the router compares: its format and its address byte for byte. */
+const contractKey = ({ address, addressFormat }: Contract) => `${addressFormat}|${address}`;
 
 /** Asserts a capability list follows the adapter API: ids, native or a contract, contract addresses and formats, limits. */
 const expectValidCapabilities = (capabilities: Capabilities) => {
@@ -57,19 +54,17 @@ const expectValidCapabilities = (capabilities: Capabilities) => {
   }
 };
 
-/** Capabilities with every address in its normalized form, as the router would compare two lists. */
-const normalized = (capabilities: Capabilities) => capabilities.map(({ instructionType, contracts, native }) => ({
+/** Capabilities as the router compares two lists: native false when absent, addresses as written. */
+const comparable = (capabilities: Capabilities) => capabilities.map(({ instructionType, contracts, native }) => ({
   instructionType,
   native: native === true,
-  contracts: contracts?.map((contract) => ({
-    ...contract, address: comparable(contract),
-  })),
+  contracts,
 }));
 
 export interface CapabilitiesTestOptions {
   /**
    * Set to false when the adapter lists no TRANSFER contract that admits the amount the tests send;
-   * the three contract-transfer tests are then skipped. The default runs them.
+   * the two contract-transfer tests are then skipped. The default runs them.
    */
   contractTransfers?: boolean;
 }
@@ -77,9 +72,9 @@ export interface CapabilitiesTestOptions {
 /**
  * Opt-in suite for adapters that report asset capabilities. Unless `contractTransfers` is false,
  * the adapter must list a contract for `INSTRUCTION_TRANSFER` that admits the amount sent; the
- * suite runs a transfer through a listed contract, through another spelling of it, and one through
- * an unlisted address that must be refused, comparing addresses the way the router does:
- * normalized by format. It also sends a transfer with no contract: one the adapter does not mark
+ * suite runs a transfer through a listed contract and one through an unlisted address that must be
+ * refused, comparing addresses the way the router does: same format, same address byte for byte.
+ * It also sends a transfer with no contract: one the adapter does not mark
  * native must be refused, one it marks native must run. The base suites send ISSUE, TRANSFER, HOLD,
  * RELEASE, REVERT_HOLD and REDEEM (and SWAP with `swap`) with no contract, so with capabilities on
  * the adapter must list those instructions as native.
@@ -169,7 +164,7 @@ export function capabilitiesTests(ledger?: Partial<LedgerProfile>, options?: Cap
       const { capabilities } = await client.tokens.getCapabilities({ asset });
 
       expectValidCapabilities(capabilities);
-      expect(normalized(capabilities)).toStrictEqual(normalized(created.response?.capabilities ?? []));
+      expect(comparable(capabilities)).toStrictEqual(comparable(created.response?.capabilities ?? []));
     });
 
     test('getCapabilities for an unknown asset answers 404 with error code 1101', async () => {
@@ -193,25 +188,6 @@ export function capabilitiesTests(ledger?: Partial<LedgerProfile>, options?: Cap
       const contract = transferContract(capabilities);
 
       const receipt = await TestHelpers.transferAndGetReceipt(client, await buildTransfer(setup, contract.address, contract.addressFormat));
-
-      expect(receipt.operationType).toBe('transfer');
-      await client.expectBalance({ finId: seller.finId, asset }, scenario.ISSUED - scenario.AMOUNT);
-      await client.expectBalance({ finId: buyer.finId, asset }, scenario.AMOUNT);
-    });
-
-    contractTest('a transfer through another spelling of a listed address executes', async () => {
-      const setup = await setupTransfer();
-      const { seller, buyer, asset, capabilities } = setup;
-      const contract = transferContract(capabilities);
-      const { address, addressFormat } = contract;
-      const respelled = respellContractAddress(address, addressFormat);
-      if (respelled === address) {
-        // url and opaque addresses have a single spelling, so there is nothing to compare
-        return;
-      }
-      expect(sameContract({ address: respelled, addressFormat }, { address, addressFormat })).toBe(true);
-
-      const receipt = await TestHelpers.transferAndGetReceipt(client, await buildTransfer(setup, respelled, addressFormat));
 
       expect(receipt.operationType).toBe('transfer');
       await client.expectBalance({ finId: seller.finId, asset }, scenario.ISSUED - scenario.AMOUNT);
