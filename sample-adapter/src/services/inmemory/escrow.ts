@@ -6,11 +6,15 @@ import {
   ReceiptOperation,
   Signature,
   Source,
+  failedReceiptOperation,
   successfulReceiptOperation,
 } from '@owneraio/finp2p-nodejs-skeleton-adapter';
 
 import { HoldOperation, Transaction } from './model';
 import { Storage } from './storage';
+import {
+  contractRefusal, INSTRUCTION_HOLD, INSTRUCTION_RELEASE, INSTRUCTION_REVERT_HOLD, sampleCapabilities,
+} from './capabilities';
 import { logger, ProofProvider } from '@owneraio/finp2p-nodejs-skeleton-adapter';
 
 
@@ -27,6 +31,10 @@ export class EscrowServiceImpl extends CommonServiceImpl implements EscrowServic
     quantity: string, signature: Signature, operationId: string, exCtx: ExecutionContext | undefined,
   ): Promise<ReceiptOperation> {
     logger.info('Hold operation', { nonce, source, destination, asset, quantity, operationId, executionContext: exCtx });
+    const refusal = contractRefusal(sampleCapabilities(), INSTRUCTION_HOLD, exCtx);
+    if (refusal !== undefined) {
+      return failedReceiptOperation(1, refusal);
+    }
     // const signer = source.finId;
     // if (!await verifySignature(signature, signer)) {
     //   return failedReceiptOperation(1, 'Signature verification failed');
@@ -49,6 +57,11 @@ export class EscrowServiceImpl extends CommonServiceImpl implements EscrowServic
   ): Promise<ReceiptOperation> {
 
     logger.info('Release hold operation', { destination, asset, quantity, operationId, executionContext: exCtx });
+
+    const refusal = contractRefusal(sampleCapabilities(), INSTRUCTION_RELEASE, exCtx);
+    if (refusal !== undefined) {
+      return failedReceiptOperation(1, refusal);
+    }
 
     const hold = this.storage.getHoldOperation(operationId);
     if (hold === undefined) {
@@ -75,6 +88,11 @@ export class EscrowServiceImpl extends CommonServiceImpl implements EscrowServic
   public async rollback(idempotencyKey: string, source: Source, asset: Asset, quantity: string, operationId: string, exCtx: ExecutionContext | undefined,
   ): Promise<ReceiptOperation> {
     logger.info('Rollback hold operation', { asset, quantity, operationId, exCtx });
+
+    const refusal = contractRefusal(sampleCapabilities(), INSTRUCTION_REVERT_HOLD, exCtx);
+    if (refusal !== undefined) {
+      return failedReceiptOperation(1, refusal);
+    }
 
     const hold = this.storage.getHoldOperation(operationId);
     if (hold === undefined) {

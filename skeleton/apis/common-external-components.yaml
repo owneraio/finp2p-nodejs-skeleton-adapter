@@ -1691,6 +1691,22 @@ components:
       description: 'the total number of units'
       pattern: '^\d+\.?\d*$'
       maxLength: 150
+    contractAddressFormat:
+      type: string
+      description: |
+        How a contract address is written, and so how it is checked. Two addresses name the same contract only when their formats match and the addresses are equal byte for byte, so two spellings of one address (an eip155 address in two letter cases, `https://Swap.Example.com:443` and `https://swap.example.com/`) are two contracts. An address that is not valid for its format equals nothing, itself included.
+
+        Every format: the address is valid UTF-8, has no Unicode control or format characters (a leading byte order mark included) and is at most 1024 bytes.
+
+        - caip10: a CAIP-10 account id (namespace:reference:address). For eip155 the chain reference is a positive decimal number with no leading zero and the account is 0x and 40 hex digits.
+        - url: an absolute URL with a scheme. An http or https host is not empty, a bracketed host is an IPv6 literal, an escaped host decodes to valid UTF-8, a port is at most 65535, and the query and the opaque part carry valid percent escapes. User info and a fragment are not allowed.
+        - opaque: any other identifier, with no leading or trailing spaces.
+
+        The reference implementation is the Go package github.com/owneraio/pkg/contractaddress.
+      enum:
+        - caip10
+        - url
+        - opaque
     # Conditions
     redemptionIntentConditions:
       properties:

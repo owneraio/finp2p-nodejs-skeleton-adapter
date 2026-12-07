@@ -39,12 +39,25 @@ Validates error handling when operations exceed available balances.
 ### Swap operations (`src/swap-operations.test.ts`)
 Opt-in via `runAdapterTests({ swap: true })`. Exercises `POST /assets/swap` with `numberOfReceipts` 2 (both legs, two receipts sharing one `transactionId`) and 1 (asset leg only), cross-org bindings (each account carries its holder's org resource id; receipts echo the counterparty id on the side it holds &mdash; destination on the sent leg, source on the received one; requires skeleton &ge; 0.29.1), plus deadline rejection.
 
+### Asset capabilities (`src/capabilities.test.ts`)
+Opt-in via `runAdapterTests({ capabilities: true })`, with `contractTransfers: false` for an adapter that lists no admitting TRANSFER contract; off by default, so adapters that do not report capabilities run exactly the suites above. For adapters implementing `TokenService.getCapabilities` (requires the skeleton release with asset capabilities: 0.29.12, prerelease 0.29.12-caps.1). Covers:
+- create asset returns a valid capability list (an instructionType from the allowed set, each instruction native or listing at least one contract, contracts as `address` + `addressFormat` with the address valid for its format and no contract listed twice under one instruction (same format and address), amount limits)
+- `POST /assets/getCapabilities` returns the list reported at creation (addresses compared as written), and answers 404 for an unknown asset
+- contract transfers (skipped when `contractTransfers: false`): a transfer whose `executionContext.contract` is a listed address runs, and one with an unlisted address is refused without moving funds
+- transfers with no contract: when the adapter does not mark `INSTRUCTION_TRANSFER` native (an unlisted TRANSFER is not native), a transfer with no `executionContext.contract` is refused without moving funds; when it does, the transfer runs. Exactly one of the two tests acts per adapter, the other ends without sending. Neither needs a TRANSFER contract, so `contractTransfers: false` does not skip them
+
+Contracts have no names. The router stores the address as the adapter sent it, sends it back exactly as sent in `executionContext.contract`, and compares two addresses byte for byte, formats included, so two spellings of one address are two contracts. Every format: at most 1024 bytes, valid UTF-8, no control or format characters (a byte order mark included). caip10 is `namespace:reference:address`; an eip155 address needs a decimal chain reference without leading zeros and an account of 0x plus 40 hex digits. url must be valid: a port of at most 65535, a host for http and https, a bracketed host that is an IPv6 literal, an escaped host that decodes to valid text, and no fragment, user info, unbracketed host with more than one colon or invalid percent escape in the path, query or opaque part. opaque has no leading or trailing spaces. An address invalid for its format equals nothing, not even itself (`src/utils/contract-address.ts`, also exported as `contractAddress`; it mirrors the router's `contractaddress` package). Amount limits are compared as exact decimals (`src/utils/decimal.ts`, exported as `decimal`), never as numbers.
+
+The base suites (token lifecycle, business logic, insufficient balance, and swap with `swap`) send ISSUE, TRANSFER, HOLD, RELEASE, REVERT_HOLD and REDEEM (and SWAP when `swap` is on) with no `executionContext.contract`, so an adapter under test must list each of those instructions as native; one whose instruction only runs through a contract cannot pass them.
+
+An adapter marks `INSTRUCTION_TRANSFER` `native: true` when it runs the instruction with no contract named, and may list contracts beside it; an instruction with native false and no contracts is invalid. The two contract-transfer tests above (listed address, unlisted address refused) need a TRANSFER contract whose `minAmount` and `maxAmount` admit the amount sent (10, compared exactly); the first such contract is used. An adapter without one sets `contractTransfers: false`, and the two tests are reported as skipped; left at the default, they fail naming the reason. The unlisted address is well formed in the used contract's format (a caip10 address keeps its namespace and reference, a url is an `.invalid` host), so only a check against the list refuses it. An adapter that lists a contract for TRANSFER must refuse a contract address its asset does not list. The 501 an adapter without `getCapabilities` answers is covered by the skeleton's own route tests.
+
 ## Test infrastructure
 
 ### API client (`src/api/`)
 
 - **`api.ts`** &mdash; Typed HTTP client classes mirroring the DLT adapter API:
-  - `TokensLedgerAPI` &mdash; create, issue, redeem, transfer
+  - `TokensLedgerAPI` &mdash; create, issue, redeem, transfer, swap, getCapabilities
   - `EscrowLedgerAPI` &mdash; hold, release, rollback
   - `PaymentsLedgerAPI` &mdash; deposit instruction, payout
   - `PlanLedgerAPI` &mdash; approve, proposal, proposal status

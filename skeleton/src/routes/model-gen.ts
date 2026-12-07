@@ -511,6 +511,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/assets/getCapabilities': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+         * Get asset capabilities
+         * @description Get the asset's current capability list from the ledger adapter
+         */
+    post: operations['getAssetCapabilities'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/health': {
     parameters: {
       query?: never;
@@ -561,6 +581,12 @@ export interface components {
       owner: components['schemas']['account'];
     };
     GetAssetBalanceResponse: components['schemas']['balance'];
+    GetAssetCapabilitiesRequest: {
+      asset: components['schemas']['asset'];
+    };
+    GetAssetCapabilitiesResponse: {
+      capabilities: components['schemas']['instructionCapabilities'][];
+    };
     CreateAssetRequest: {
       /** @description The asset metadata */
       metadata?: {
@@ -747,6 +773,30 @@ export interface components {
     asset: {
       ledgerIdentifier: components['schemas']['ledgerAssetIdentifier'];
     } & components['schemas']['finp2pAssetBase'];
+    /** @description One instruction the asset supports on its ledger, the contracts it can run through and whether it can run natively. An instruction sets `native` or lists at least one contract; the router refuses the list otherwise, with error 7361. */
+    instructionCapabilities: {
+      /** @description The instruction type. This is a string on purpose, so that the router can reject an invalid list with its own error instead of failing to decode the response. The valid values are INSTRUCTION_HOLD, INSTRUCTION_TRANSFER, INSTRUCTION_RELEASE, INSTRUCTION_ISSUE, INSTRUCTION_REVERT_HOLD, INSTRUCTION_REDEEM, INSTRUCTION_MOVE and INSTRUCTION_SWAP. Any other value, and INSTRUCTION_AWAIT (a router step), makes the capability list invalid, and the router answers error 7361. */
+      instructionType: string;
+      /** @description The contracts the instruction can run through. Optional. Absent or empty when the instruction is native only. */
+      contracts?: components['schemas']['contractCapability'][];
+      /**
+             * @description Native means the router names no contract and the adapter runs the instruction its own way. Set it only where the adapter has such a default path that does not hide a contract choice. An instruction the adapter can run only through a contract lists contracts and leaves native false. When the instruction runs native, the router sends neither `executionContext.contract` nor `executionContext.contractFormat`; a contract-only instruction always receives the chosen contract. An adapter refuses a request with no `executionContext.contract` for an instruction it does not mark native.
+             * @default false
+             */
+      native: boolean;
+    };
+    /** @description A contract the instruction can use, identified by its address and format. Names and descriptions for display come from a data provider, not from this list. */
+    contractCapability: {
+      /** @description The contract's address, or the identifier the adapter uses for a service that is not an on-chain contract (an API, for example), with no leading or trailing spaces. It must be valid for addressFormat. The router stores it as sent and sends it back as `executionContext.contract`. */
+      address: string;
+      addressFormat: components['schemas']['contractAddressFormat'];
+      restrictions?: components['schemas']['contractRestrictions'];
+    };
+    /** @description The contract's own amount limits as the ledger reports them. The router stores and shows them and does not enforce them. */
+    contractRestrictions: {
+      minAmount?: components['schemas']['amount'];
+      maxAmount?: components['schemas']['amount'];
+    };
     payoutAsset: components['schemas']['finp2pAsset'];
     payoutInstruction: {
       /** @description withdrawal description */
@@ -933,6 +983,8 @@ export interface components {
     };
     assetCreateResponse: {
       ledgerAssetInfo: components['schemas']['ledgerAssetInfo'];
+      /** @description The asset's capability list. Absent means the adapter reports no list and the router applies its full instruction set; an empty array means the asset supports nothing. */
+      capabilities?: components['schemas']['instructionCapabilities'][];
     };
     depositOperation: components['schemas']['OperationBase'] & {
       error?: components['schemas']['depositOperationErrorInformation'];
@@ -973,6 +1025,10 @@ export interface components {
              * @description execution instruction sequence number
              */
       instructionSequenceNumber: number;
+      /** @description The contract the instruction must run through, with its address exactly as your list gives it for the asset this instruction runs on (for a SWAP, the asset of the leg your organization executes). You can compare it with your listed addresses as sent. Sent only when the router chose a contract; a native instruction sends neither `contract` nor `contractFormat`. */
+      contract?: string;
+      /** @description The format of `contract`, as your list gives it. Sent with `contract`; absent when `contract` is absent. */
+      contractFormat?: components['schemas']['contractAddressFormat'];
     };
     operationStatus: components['schemas']['operationStatusCreateAsset'] | components['schemas']['operationStatusDeposit'] | components['schemas']['operationStatusReceipt'] | components['schemas']['operationStatusApproval'] | components['schemas']['operationStatusAccount'] | components['schemas']['operationStatusSwap'];
     operationStatusCreateAsset: {
@@ -1674,6 +1730,21 @@ export interface components {
       /** @description Unique code identifying the denomination asset type */
       code: string;
     };
+    /**
+         * @description How a contract address is written, and so how it is checked. Two addresses name the same contract only when their formats match and the addresses are equal byte for byte, so two spellings of one address (an eip155 address in two letter cases, `https://Swap.Example.com:443` and `https://swap.example.com/`) are two contracts. An address that is not valid for its format equals nothing, itself included.
+         *
+         *     Every format: the address is valid UTF-8, has no Unicode control or format characters (a leading byte order mark included) and is at most 1024 bytes.
+         *
+         *     - caip10: a CAIP-10 account id (namespace:reference:address). For eip155 the chain reference is a positive decimal number with no leading zero and the account is 0x and 40 hex digits.
+         *     - url: an absolute URL with a scheme. An http or https host is not empty, a bracketed host is an IPv6 literal, an escaped host decodes to valid UTF-8, a port is at most 65535, and the query and the opaque part carry valid percent escapes. User info and a fragment are not allowed.
+         *     - opaque: any other identifier, with no leading or trailing spaces.
+         *
+         *     The reference implementation is the Go package github.com/owneraio/pkg/contractaddress.
+         * @enum {string}
+         */
+    contractAddressFormat: 'caip10' | 'url' | 'opaque';
+    /** @description the total number of units */
+    amount: string;
     noneAccount: Record<string, never>;
     networkAccount: components['schemas']['walletAccount'] | components['schemas']['caip10Account'] | components['schemas']['custodialAccount'] | components['schemas']['noneAccount'];
   };
@@ -2966,6 +3037,68 @@ export interface operations {
                      *         {
                      *           "code": 2202,
                      *           "message": "Internal service failure"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+          'application/json': components['schemas']['APIErrors'];
+        };
+      };
+    };
+  };
+  getAssetCapabilities: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['GetAssetCapabilitiesRequest'];
+      };
+    };
+    responses: {
+      /** @description successful operation */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['GetAssetCapabilitiesResponse'];
+        };
+      };
+      /** @description The asset is unknown to this adapter */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+                     * @example {
+                     *       "errors": [
+                     *         {
+                     *           "code": 1101,
+                     *           "message": "Asset bank-x:102:asset-1 not found"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+          'application/json': components['schemas']['APIErrors'];
+        };
+      };
+      /** @description The adapter does not support capability queries. The router then fails the capability update with 2001. */
+      501: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+                     * @example {
+                     *       "errors": [
+                     *         {
+                     *           "code": 0,
+                     *           "message": "asset capabilities are not supported by this adapter"
                      *         }
                      *       ]
                      *     }

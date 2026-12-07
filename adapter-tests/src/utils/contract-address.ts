@@ -1,0 +1,211 @@
+import { createHash } from 'crypto';
+import { isIPv6 } from 'net';
+import { ContractAddressFormat } from '@owneraio/finp2p-nodejs-skeleton-adapter';
+
+const CAIP10 = /^([-a-zA-Z0-9]{3,8}):([-_a-zA-Z0-9]{1,32}):([-.%a-zA-Z0-9]{1,128})$/;
+const EIP155_REFERENCE = /^[1-9][0-9]*$/;
+const EIP155_ACCOUNT = /^0x[0-9a-fA-F]{40}$/;
+const SPACE = /[\t\n\v\f\r \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]/;
+// control, format and lone surrogate characters; a lone surrogate is not valid UTF-8
+const FORBIDDEN = /[\p{Cc}\p{Cf}\p{Cs}]/u;
+const MAX_ADDRESS_BYTES = 1024;
+const MAX_PORT = 65535;
+const SCHEME = /^([A-Za-z][A-Za-z0-9+.-]*):/;
+const HOST_CHARS = /^[A-Za-z0-9\-_.~!$&'()*+,;=<>"]$/;
+const HEX = /^[0-9a-fA-F]{2}$/;
+
+const trimmed = (address: string): boolean =>
+  address !== '' && !SPACE.test(address[0]) && !SPACE.test(address[address.length - 1]);
+
+const hasEscapeAt = (s: string, i: number): boolean => i + 2 < s.length && HEX.test(s.slice(i + 1, i + 3));
+
+/** Lowercases A-Z only; every other character stays as written, unlike toLowerCase. */
+const lowerAscii = (s: string): string => s.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
+
+/** The text rules every format shares: at most 1024 bytes, valid UTF-8, no control or format characters. */
+const validText = (s: string): boolean => Buffer.byteLength(s, 'utf8') <= MAX_ADDRESS_BYTES && !FORBIDDEN.test(s);
+
+/** True when every percent sign starts a two-digit hex escape. */
+const validEscapes = (s: string): boolean => {
+  for (let i = s.indexOf('%'); i >= 0; i = s.indexOf('%', i + 1)) {
+    if (!hasEscapeAt(s, i)) {
+      return false;
+    }
+  }
+  return true;
+};
+
+const validCaip10 = (address: string): boolean => {
+  const parts = CAIP10.exec(address);
+  if (!parts) {
+    return false;
+  }
+  if (lowerAscii(parts[1]) !== 'eip155') {
+    return true;
+  }
+  // an eip155 chain reference is a decimal number without leading zeros
+  return EIP155_REFERENCE.test(parts[2]) && EIP155_ACCOUNT.test(parts[3]);
+};
+
+const validOptionalPort = (port: string): boolean => port === '' || /^:\d*$/.test(port);
+
+/** A host and the digits of its port ('' when there is none), as the router's URL parser splits them. */
+type Authority = { host: string; port: string };
+
+/** Decodes the escaped non-ASCII bytes of a host; undefined for a malformed host or one that is not valid text. */
+const decodeHost = (host: string): string | undefined => {
+  const bytes: number[] = [];
+  for (let i = 0; i < host.length; i += 1) {
+    const char = String.fromCodePoint(host.codePointAt(i)!);
+    if (char === '%') {
+      // only escaped non-ASCII bytes are allowed in a host
+      if (!hasEscapeAt(host, i) || parseInt(host[i + 1], 16) < 8) {
+        return undefined;
+      }
+      bytes.push(parseInt(host.slice(i + 1, i + 3), 16));
+      i += 2;
+    } else if (char.length === 1 && char.charCodeAt(0) < 0x80 && !HOST_CHARS.test(char)) {
+      return undefined;
+    } else {
+      bytes.push(...Buffer.from(char, 'utf8'));
+      i += char.length - 1;
+    }
+  }
+  try {
+    // ignoreBOM keeps a decoded byte order mark, so it is refused below instead of silently dropped
+    const decoded = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.from(bytes));
+    return FORBIDDEN.test(decoded) ? undefined : decoded;
+  } catch {
+    return undefined;
+  }
+};
+
+/** The host and port of an authority; undefined when it is malformed. */
+const parseAuthority = (authority: string): Authority | undefined => {
+  if (authority.includes('@')) {
+    return undefined;
+  }
+  let hostPart: string;
+  let portPart: string;
+  if (authority.startsWith('[')) {
+    const close = authority.lastIndexOf(']');
+    hostPart = close < 0 ? authority : authority.slice(0, close + 1);
+    portPart = close < 0 ? '' : authority.slice(close + 1);
+    // a bracketed host is an IPv6 literal, without a zone
+    if (close < 0 || hostPart.includes('%') || !isIPv6(hostPart.slice(1, -1))) {
+      return undefined;
+    }
+  } else {
+    const colon = authority.lastIndexOf(':');
+    // more than one colon is an IPv6 host that needs brackets
+    if (colon !== authority.indexOf(':')) {
+      return undefined;
+    }
+    hostPart = colon >= 0 ? authority.slice(0, colon) : authority;
+    portPart = colon >= 0 ? authority.slice(colon) : '';
+    if (/[[\]]/.test(hostPart)) {
+      return undefined;
+    }
+  }
+  if (!validOptionalPort(portPart)) {
+    return undefined;
+  }
+  const host = hostPart.startsWith('[') ? hostPart : decodeHost(hostPart);
+  return host === undefined ? undefined : { host, port: portPart.slice(1) };
+};
+
+/** A port of at most 65535, leading zeros allowed; '' when there is none. */
+const validPort = (port: string): boolean => {
+  const digits = port.replace(/^0+(?=\d)/, '');
+  return port === '' || (digits.length <= String(MAX_PORT).length && Number(digits) <= MAX_PORT);
+};
+
+/**
+ * Whether an address is a valid url: a scheme, no fragment or user info, valid percent escapes,
+ * a host for http and https, a bracketed host that is an IPv6 literal and a port of at most 65535.
+ * A url is compared exactly as written, since URL libraries disagree on which spellings are one
+ * URL, so nothing is rewritten.
+ */
+const validUrl = (address: string): boolean => {
+  const schemeMatch = SCHEME.exec(address);
+  if (!trimmed(address) || address.includes('#') || !schemeMatch) {
+    return false;
+  }
+  const scheme = lowerAscii(schemeMatch[1]);
+  // http and https need a host, so they always have an authority
+  const needsHost = scheme === 'http' || scheme === 'https';
+  let rest = address.slice(schemeMatch[0].length);
+  const queryAt = rest.indexOf('?');
+  const query = queryAt >= 0 ? rest.slice(queryAt) : '';
+  rest = queryAt >= 0 ? rest.slice(0, queryAt) : rest;
+
+  if (!validEscapes(query)) {
+    return false;
+  }
+  if (!rest.startsWith('/')) {
+    // an opaque URL such as mailto:a@b.c needs only valid percent escapes
+    return !needsHost && rest !== '' && validEscapes(rest);
+  }
+  const hasAuthority = rest.startsWith('//');
+  let authorityEmpty = true;
+  if (hasAuthority) {
+    const slash = rest.indexOf('/', 2);
+    const authority = parseAuthority(slash >= 0 ? rest.slice(2, slash) : rest.slice(2));
+    if (!authority || !validPort(authority.port)) {
+      return false;
+    }
+    if (needsHost && authority.host === '') {
+      return false;
+    }
+    authorityEmpty = authority.host === '' && authority.port === '';
+    rest = slash >= 0 ? rest.slice(slash) : '';
+  } else if (needsHost) {
+    return false;
+  }
+  if (authorityEmpty && rest === '') {
+    return false;
+  }
+  return validEscapes(rest);
+};
+
+/**
+ * True when the address is valid for its format. Every format: at most 1024 bytes, valid UTF-8,
+ * no control or format characters. caip10: namespace:reference:address, and for eip155 a decimal
+ * chain reference without leading zeros and an account of 0x and 40 hex digits. url: an absolute
+ * URL the router accepts. opaque: no leading or trailing spaces.
+ */
+export const isValidContractAddress = (address: string, format: ContractAddressFormat): boolean => {
+  if (!validText(address)) {
+    return false;
+  }
+  switch (format) {
+    case 'caip10': return validCaip10(address);
+    case 'url': return validUrl(address);
+    case 'opaque': return trimmed(address);
+    default: return false;
+  }
+};
+
+/** Two addresses name the same contract when formats and addresses are equal byte for byte; an invalid address equals nothing. */
+export const sameContract = (
+  a: { address: string; addressFormat: ContractAddressFormat },
+  b: { address: string; addressFormat: ContractAddressFormat },
+): boolean =>
+  a.addressFormat === b.addressFormat && a.address === b.address && isValidContractAddress(a.address, a.addressFormat);
+
+export const CONTRACT_ADDRESS_FORMATS: ContractAddressFormat[] = ['caip10', 'url', 'opaque'];
+
+/**
+ * A well-formed address in the format of `contract` that is meant to match no listed contract;
+ * callers confirm it with sameContract. caip10 keeps the namespace and reference, with an
+ * eip155 account of 0x and 40 hex digits; url is an .invalid host; opaque is a plain token.
+ */
+export const unlistedContractAddress = ({ address, addressFormat }: { address: string; addressFormat: ContractAddressFormat }, id: string): string => {
+  const token = `not-listed-${id}`;
+  if (addressFormat === 'caip10') {
+    const [namespace, reference] = address.split(':');
+    const account = namespace.toLowerCase() === 'eip155' ? `0x${createHash('sha256').update(token).digest('hex').slice(0, 40)}` : token;
+    return `${namespace}:${reference}:${account}`;
+  }
+  return addressFormat === 'url' ? `https://${token}.invalid/` : token;
+};
