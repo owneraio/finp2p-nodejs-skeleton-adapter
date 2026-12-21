@@ -16,7 +16,9 @@ import {
   workflows,
   storage as skeletonStorage,
 } from '@owneraio/finp2p-nodejs-skeleton-adapter';
-import { TokenServiceImpl, EscrowServiceImpl, Storage } from './services/inmemory';
+import {
+  CONTRACTS, TokenServiceImpl, EscrowServiceImpl, Storage,
+} from './services/inmemory';
 import { FinP2PClient } from '@owneraio/finp2p-client';
 import { DelayedApprovals } from './plugins/delayed-approvals';
 import { Pool } from 'pg';
@@ -60,9 +62,11 @@ function createApp(orgId: string, finP2PClient: FinP2PClient | undefined, config
   }
 
   const inmemory = new Storage();
+  // serve checks the contract of each instruction and hands the method its handle. It sits under the
+  // workflow proxies below, which store the plain context, so each run and each replay resolves it again.
   let tokenService: routes.TokenService & routes.CommonService & routes.HealthService =
-    new TokenServiceImpl(inmemory, proofProvider);
-  let escrowService: routes.EscrowService = new EscrowServiceImpl(inmemory, proofProvider);
+    CONTRACTS.serve(new TokenServiceImpl(inmemory, proofProvider));
+  let escrowService: routes.EscrowService = CONTRACTS.serve(new EscrowServiceImpl(inmemory, proofProvider));
   let paymentsService: routes.PaymentService = new PaymentsServiceImpl(pluginManager);
   let planApprovalService: routes.PlanApprovalService =
     new PlanApprovalServiceImpl(orgId, pluginManager, finP2PClient);

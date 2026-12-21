@@ -1,14 +1,16 @@
 /**
  * @jest-environment node
  */
-import { Asset, ExecutionContext, InstructionCapability, Signature } from '@owneraio/finp2p-nodejs-skeleton-adapter';
+import { Asset, ExecutionContext, Signature } from '@owneraio/finp2p-nodejs-skeleton-adapter';
 import { Storage } from '../src/services/inmemory/storage';
-import { contractRefusal } from '../src/services/inmemory/capabilities';
+import { CONTRACTS } from '../src/services/inmemory/contracts';
+import { SAMPLE_CHAIN, WELL_KNOWN } from '../src/services/inmemory/well-known';
+import { isValidContractAddress } from '../src/services/inmemory/contract-address';
 import { EscrowServiceImpl } from '../src/services/inmemory/escrow';
 import { TokenServiceImpl } from '../src/services/inmemory/tokens';
 
 const GATE = 'inmemory:mock:transfer-gate';
-const URL_GATE = 'https://gate.sample.example/transfer';
+const VENUE = 'inmemory:mock:swap-venue';
 
 const asset = {
   assetId: 'asset-1',
@@ -17,30 +19,51 @@ const asset = {
 } as unknown as Asset;
 const signature = {} as Signature;
 
+/** The services as the app wires them: serve checks the contract and hands the method its handle. */
+const served = (storage: Storage) => ({
+  tokens: CONTRACTS.serve(new TokenServiceImpl(storage, undefined)),
+  escrow: CONTRACTS.serve(new EscrowServiceImpl(storage, undefined)),
+});
+
 const transferWith = async (contract: Partial<ExecutionContext>) => {
   const storage = new Storage();
   storage.createAsset(asset.assetId, asset);
   storage.credit('seller', '10', asset.assetId);
-  const service = new TokenServiceImpl(storage, undefined);
-  const exCtx = { executionPlanId: 'plan-1', instructionSequenceNumber: 1, ...contract } as ExecutionContext;
+  const exCtx = { planId: 'plan-1', sequence: 1, ...contract } as ExecutionContext;
 
-  return service.transfer('key', 'nonce', { finId: 'seller' }, { finId: 'buyer' }, asset, '1', signature, exCtx);
+  return served(storage).tokens.transfer('key', 'nonce', { finId: 'seller' }, { finId: 'buyer' }, asset, '1', signature, exCtx);
 };
 
-describe('transfer through a listed contract', () => {
-  test.each([
-    { name: 'listed caip10 address with its format', contract: GATE, contractFormat: 'caip10' as const, want: 'success' },
-    { name: 'listed url address with its format', contract: URL_GATE, contractFormat: 'url' as const, want: 'success' },
-    { name: 'listed address without a format uses the listed format', contract: GATE, contractFormat: undefined, want: 'success' },
-    { name: 'caip10 address sent as opaque is not the listed caip10 contract', contract: GATE, contractFormat: 'opaque' as const, want: 'failure' },
-    { name: 'caip10 address sent as url is not the listed caip10 contract', contract: GATE, contractFormat: 'url' as const, want: 'failure' },
-    { name: 'url address sent as opaque is not the listed url contract', contract: URL_GATE, contractFormat: 'opaque' as const, want: 'failure' },
-    { name: 'url address sent as caip10 is not the listed url contract', contract: URL_GATE, contractFormat: 'caip10' as const, want: 'failure' },
-    { name: 'unlisted address', contract: 'inmemory:mock:other-gate', contractFormat: 'caip10' as const, want: 'failure' },
-  ])('$name', async ({ contract, contractFormat, want }) => {
-    const result = await transferWith({ contract, contractFormat });
+/** A refusal of serve: a 501, which fails the operation, and the method never runs. */
+const refused = { code: 501 };
 
-    expect(result.type).toBe(want);
+describe('the well-known file', () => {
+  test('lists each id once, valid caip10 on the in-memory ledger', () => {
+    const ids: string[] = Object.values(WELL_KNOWN).flat();
+
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const id of ids) {
+      expect(isValidContractAddress(id, 'caip10')).toBe(true);
+      expect(id.startsWith(`${SAMPLE_CHAIN}:`)).toBe(true);
+    }
+  });
+});
+
+describe('transfer through a listed contract', () => {
+  test('the listed caip10 gate with its format runs', async () => {
+    const result = await transferWith({ contract: GATE, contractFormat: 'caip10' });
+
+    expect(result.type).toBe('success');
+  });
+
+  test.each([
+    { name: 'listed address without a format', contract: GATE, contractFormat: undefined },
+    { name: 'caip10 address sent as opaque is not the listed caip10 contract', contract: GATE, contractFormat: 'opaque' as const },
+    { name: 'caip10 address sent as url is not the listed caip10 contract', contract: GATE, contractFormat: 'url' as const },
+    { name: 'the swap venue is not listed for transfer', contract: VENUE, contractFormat: 'caip10' as const },
+    { name: 'unlisted address', contract: 'inmemory:mock:other-gate', contractFormat: 'caip10' as const },
+  ])('refuses $name', async ({ contract, contractFormat }) => {
+    await expect(transferWith({ contract, contractFormat })).rejects.toMatchObject(refused);
   });
 
   test('a transfer without a contract runs because the sample marks TRANSFER native', async () => {
@@ -51,48 +74,20 @@ describe('transfer through a listed contract', () => {
 });
 
 describe('the sample capabilities', () => {
-  test('every reported instruction is native or lists a contract, and TRANSFER keeps its two contracts', async () => {
+  test('every implemented instruction is native, TRANSFER lists the gate and SWAP the venue', async () => {
     const storage = new Storage();
     storage.createAsset(asset.assetId, asset);
     const capabilities = await new TokenServiceImpl(storage, undefined).getCapabilities(asset);
 
-    expect(capabilities.length).toBeGreaterThan(0);
+    expect(capabilities.map(({ instructionType }) => instructionType)).toEqual([
+      'INSTRUCTION_ISSUE', 'INSTRUCTION_TRANSFER', 'INSTRUCTION_HOLD', 'INSTRUCTION_RELEASE',
+      'INSTRUCTION_REVERT_HOLD', 'INSTRUCTION_REDEEM', 'INSTRUCTION_SWAP',
+    ]);
+    const listed: Record<string, string[]> = { INSTRUCTION_TRANSFER: [GATE], INSTRUCTION_SWAP: [VENUE] };
     for (const { instructionType, native, contracts } of capabilities) {
-      expect(native === true || (contracts ?? []).length > 0).toBe(true);
       expect(native).toBe(true);
-      expect(contracts?.length ?? 0).toBe(instructionType === 'INSTRUCTION_TRANSFER' ? 2 : 0);
+      expect(contracts ?? []).toEqual((listed[instructionType] ?? []).map((address) => ({ address, addressFormat: 'caip10' })));
     }
-  });
-});
-
-describe('contractRefusal', () => {
-  const listed = { address: GATE, addressFormat: 'caip10' as const };
-  const capabilities: InstructionCapability[] = [
-    { instructionType: 'INSTRUCTION_TRANSFER', native: true, contracts: [listed] },
-    { instructionType: 'INSTRUCTION_SWAP', contracts: [listed] },
-    { instructionType: 'INSTRUCTION_HOLD', native: false, contracts: [listed] },
-  ];
-  const ctx = (contract?: string, contractFormat?: ExecutionContext['contractFormat']): ExecutionContext =>
-    ({ planId: 'plan-1', sequence: 1, ...(contract !== undefined ? { contract } : {}), ...(contractFormat !== undefined ? { contractFormat } : {}) });
-
-  test.each([
-    { name: 'native instruction, no context', instruction: 'INSTRUCTION_TRANSFER', exCtx: undefined, refused: false },
-    { name: 'native instruction, no contract', instruction: 'INSTRUCTION_TRANSFER', exCtx: ctx(), refused: false },
-    { name: 'native instruction, listed contract', instruction: 'INSTRUCTION_TRANSFER', exCtx: ctx(GATE, 'caip10'), refused: false },
-    { name: 'native instruction, unlisted contract', instruction: 'INSTRUCTION_TRANSFER', exCtx: ctx('inmemory:mock:other', 'caip10'), refused: true },
-    { name: 'native flag absent, no contract', instruction: 'INSTRUCTION_SWAP', exCtx: ctx(), refused: true },
-    { name: 'native false, no contract', instruction: 'INSTRUCTION_HOLD', exCtx: ctx(), refused: true },
-    { name: 'native false, no context', instruction: 'INSTRUCTION_HOLD', exCtx: undefined, refused: true },
-    { name: 'native false, listed contract', instruction: 'INSTRUCTION_HOLD', exCtx: ctx(GATE, 'caip10'), refused: false },
-    { name: 'instruction not listed, no contract', instruction: 'INSTRUCTION_MOVE', exCtx: ctx(), refused: true },
-  ])('$name', ({ instruction, exCtx, refused }) => {
-    const reason = contractRefusal(capabilities, instruction, exCtx);
-
-    expect(reason !== undefined).toBe(refused);
-  });
-
-  test('a contract-less request names the missing contract in its reason', () => {
-    expect(contractRefusal(capabilities, 'INSTRUCTION_SWAP', ctx())).toBe('INSTRUCTION_SWAP needs a contract, it is not native');
   });
 });
 
@@ -107,7 +102,7 @@ describe('every instruction checks the contract it is sent', () => {
     storage.credit('seller', '10', asset.assetId);
     storage.debit('seller', '1', asset.assetId);
     storage.saveHoldOperation(OP, 'seller', '1');
-    return { storage, tokens: new TokenServiceImpl(storage, undefined), escrow: new EscrowServiceImpl(storage, undefined) };
+    return { storage, ...served(storage) };
   };
   type Services = ReturnType<typeof setup>;
 
@@ -124,10 +119,10 @@ describe('every instruction checks the contract it is sent', () => {
     rollback: ({ escrow }, c) => escrow.rollback('key', seller, asset, '1', OP, c),
   };
   const instructions = [
-    { method: 'transfer', instruction: 'INSTRUCTION_TRANSFER' },
+    { method: 'transfer', instruction: 'INSTRUCTION_TRANSFER', listed: GATE },
     { method: 'issue', instruction: 'INSTRUCTION_ISSUE' },
     { method: 'redeem', instruction: 'INSTRUCTION_REDEEM' },
-    { method: 'swap', instruction: 'INSTRUCTION_SWAP' },
+    { method: 'swap', instruction: 'INSTRUCTION_SWAP', listed: VENUE },
     { method: 'hold', instruction: 'INSTRUCTION_HOLD' },
     { method: 'release', instruction: 'INSTRUCTION_RELEASE' },
     { method: 'rollback', instruction: 'INSTRUCTION_REVERT_HOLD' },
@@ -135,33 +130,44 @@ describe('every instruction checks the contract it is sent', () => {
   const exCtx = (contract?: string, contractFormat?: ExecutionContext['contractFormat']) =>
     ({ planId: 'plan-1', sequence: 1, ...(contract !== undefined ? { contract, contractFormat } : {}) });
 
+  /** Nothing moved: the balances and the holds of setup. */
+  const expectUntouched = ({ storage }: Services) => {
+    expect(storage.getBalance('seller', asset.assetId)).toBe('9');
+    expect(storage.getBalance('buyer', asset.assetId)).toBe('0');
+    expect(storage.getHoldOperation(OP)).toBeDefined();
+    expect(storage.getHoldOperation('op-2')).toBeUndefined();
+  };
+
   test.each(instructions)('$method ($instruction) refuses an unlisted contract and moves nothing', async ({ method }) => {
     const services = setup();
 
-    const result = await run[method](services, exCtx('inmemory:mock:other-gate', 'caip10'));
+    await expect(run[method](services, exCtx('inmemory:mock:other-gate', 'caip10'))).rejects.toMatchObject(refused);
 
-    expect(result.type).toBe('failure');
-    expect(services.storage.getBalance('seller', asset.assetId)).toBe('9');
-    expect(services.storage.getBalance('buyer', asset.assetId)).toBe('0');
-    expect(services.storage.getHoldOperation(OP)).toBeDefined();
-    expect(services.storage.getHoldOperation('op-2')).toBeUndefined();
+    expectUntouched(services);
   });
 
-  test.each(instructions)('$method ($instruction) refuses a contract listed only for transfer', async ({ method, instruction }) => {
-    if (instruction === 'INSTRUCTION_TRANSFER') {
-      return;
-    }
+  test.each(instructions)('$method ($instruction) refuses a contract listed only for another instruction', async ({ method, instruction }) => {
     const services = setup();
+    const other = instruction === 'INSTRUCTION_TRANSFER' ? VENUE : GATE;
 
-    const result = await run[method](services, exCtx(GATE, 'caip10'));
+    await expect(run[method](services, exCtx(other, 'caip10'))).rejects.toMatchObject(refused);
 
-    expect(result.type).toBe('failure');
-    expect(services.storage.getBalance('buyer', asset.assetId)).toBe('0');
+    expectUntouched(services);
   });
 
   test.each(instructions)('$method ($instruction) runs with no contract', async ({ method }) => {
     const result = await run[method](setup(), exCtx());
 
     expect(result.type).toBe('success');
+  });
+
+  test.each(instructions.filter(({ listed }) => listed !== undefined))('$method ($instruction) runs through its listed contract and moves the holding', async ({ method, listed }) => {
+    const services = setup();
+
+    const result = await run[method](services, exCtx(listed, 'caip10'));
+
+    expect(result.type).toBe('success');
+    expect(services.storage.getBalance('seller', asset.assetId)).toBe('8');
+    expect(services.storage.getBalance('buyer', asset.assetId)).toBe('1');
   });
 });
