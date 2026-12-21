@@ -71,6 +71,42 @@ move?(idempotencyKey, nonce, source, destination, asset, destinationAsset, quant
 - **A move the adapter cannot settle on both ends is the adapter's to refuse,** and only the adapter can: the skeleton does not know which assets an adapter holds bindings for. Do not reach for a proxy. Comparing the assets' organizations, as the Go adapters' vanilla `handler.go` does, refuses valid moves on an adapter serving several organizations, and the spec permits colons inside an organization id so the comparison is not even a split on the first one. Comparing `source.finId` with `destination.finId` is wrong for a different reason: one investor can hold several keys, and `moveDestination.fromSegregatedAccountOwner` names a different debited party for the pre-funded-pool variants. The Go adapters also validate the Move EIP-712 template before executing; the skeleton does not, because it verifies no signatures on any route. The full `signature.template` reaches the service, so the adapter can verify from what the router sent without the skeleton knowing a Move primary type.
 - **Proxying it needs no special case:** pass `'move'` to `createServiceProxy` like any other method and it gets the pending/failed receipt envelope.
 
+### Well-known contracts (`src/contracts.ts`)
+
+An adapter that runs an instruction through a contract names its contracts in code, not in config. Three pieces:
+
+| piece | what it is |
+|-------|------------|
+| the well-known file | `WELL_KNOWN`: kind name to the CAIP-10 ids of its deployments, `as const`, in the adapter source. Spell each id as the asset lists it: the router sends it back as written and compares it byte for byte. |
+| the kind switch | `RUN`: per kind, per instruction method the kind runs, `address => handle`. It `satisfies Runners<typeof WELL_KNOWN>`, so a kind with no entry does not compile. |
+| the typed member | `ContractContext<typeof RUN, 'swap'>` is `ExecutionContext` plus the handle as `exCtx.swap`, with `contract` a string and `contractFormat` `'caip10'`. It is an intersection, so a field added to `ExecutionContext` reaches it with no change here. A method that also runs natively takes `NativeOrContractContext`, where the handle is set only when the request names a contract. |
+
+`defineContracts(WELL_KNOWN, RUN, native?)` returns `{ serve, capabilities }`. `native` lists the methods that run with no contract; it defaults to every method that no kind runs.
+
+- **`serve(service)`** wraps a service. Before each of the 8 instruction methods (`issue`, `transfer`, `hold`, `release`, `rollback`, `redeem`, `move`, `swap`) it reads `exCtx`, the last argument. A caip10 contract the file lists for a kind that runs the method becomes the handle. Any other contract or format, or no contract for a method that is not native, throws `BusinessError(501)`, so the operation fails with code 501 before the method runs. Wrap the service inside the workflow proxy: the proxy stores the plain context (a function does not survive JSON), and each run and each replay resolves it again.
+- **`capabilities(chain, listed)`** is the list for `createAsset` and `getCapabilities`: each method with its listed ids on `chain` (CAIP-2), each id once, `native` when it runs with no contract. A method with neither is left out. The type admits only ids of the kinds that run the method, and wants a key for each method a kind runs.
+- **Limits.** caip10 only, and no `restrictions` on a listed contract. A service method typed with a context compiles without `serve` too (method parameters are bivariant), so a wiring test calls the method through `serve`.
+
+```ts
+export const WELL_KNOWN = {
+  'allowance-swap': ['eip155:11155111:0x23a3CA711f4AD7593b9558ff5e03B035b97DA023'],
+} as const;
+export const RUN = {
+  'allowance-swap': { swap: (address) => new AllowanceSwapVenue(address) },
+} satisfies Runners<typeof WELL_KNOWN>;
+export const CONTRACTS = defineContracts(WELL_KNOWN, RUN); // swap only through a contract, the other 7 native
+type SwapContext = ContractContext<typeof RUN, 'swap'>;
+
+// createAsset
+capabilities: CONTRACTS.capabilities('eip155:11155111', { swap: WELL_KNOWN['allowance-swap'] }),
+// swap(..., deadline: number, exCtx: SwapContext): exCtx.swap is the venue at the address the router named
+const submission = await exCtx.swap.swap(wallet, intent, logger);
+// wiring: serve under the workflow proxy
+tokenService = workflows.createServiceProxy(ready, storage, client, CONTRACTS.serve(tokenService), 'issue', 'transfer', 'swap');
+```
+
+`sample-adapter/src/services/inmemory/contracts.ts` is a worked example with two kinds that also run natively.
+
 ### Configuration API (`src/config/`, exported as `config`)
 
 `config.registerConfigRoutes(app, service, { logger?, jsonLimit?, controlCenter? })` mounts the adapter's configuration API under `/config`; the adapter implements `ConfigurationService` (`service.ts`) and the skeleton knows none of its fields. Register it before any app-wide body parser (a parsed body is answered 500), and serve it on a port only the operator's backend reaches: the routes are unauthenticated, write secrets and restart the adapter.
