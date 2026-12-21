@@ -101,6 +101,19 @@ describe('defineContracts serve', () => {
     expect(seen[0]).toEqual(ctx());
     expect((seen[1] as SwapContext).swap.expires).toBe(true);
   });
+
+  test('an id listed under two kinds runs through the kind that runs the method', async () => {
+    const shared = { gate: [ALLOWANCE], venue: [ALLOWANCE] } as const;
+    const run = {
+      gate: { transfer: (address): Venue => ({ address, expires: false }) },
+      venue: { swap: (address): Venue => ({ address, expires: true }) },
+    } satisfies Runners<typeof shared>;
+    const { seen, service } = recording();
+
+    await defineContracts(shared, run).serve(service).swap(...args(ctx(ALLOWANCE, 'caip10')));
+
+    expect((seen[0] as ContractContext<typeof run, 'swap'>).swap.expires).toBe(true);
+  });
 });
 
 describe('defineContracts capabilities', () => {

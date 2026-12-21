@@ -59,9 +59,9 @@ export function defineContracts<W extends WellKnown, R extends Runners<W>>(
       return ctx ?? undefined;
     }
     const id = ctx.contract;
-    // the router sends the id exactly as the asset lists it, so it is compared byte for byte
-    const kind = ctx.contractFormat === 'caip10' ? Object.keys(wellKnown).find((k) => wellKnown[k].includes(id)) : undefined;
-    const make = kind === undefined ? undefined : (runners[kind] as Runners<W>[keyof W])[method];
+    // the router sends the id exactly as the asset lists it, so it is compared byte for byte; an id may sit under several kinds
+    const kinds = ctx.contractFormat === 'caip10' ? Object.keys(wellKnown).filter((k) => wellKnown[k].includes(id)) : [];
+    const make = kinds.map((k) => (runners[k] as Runners<W>[keyof W])[method]).find((run) => run !== undefined);
     if (!make) throw new BusinessError(501, `contract ${id} is not listed here for ${INSTRUCTION_OF[method]}`);
     // a contract is immutable and a handle only keeps its address: no cache
     return { ...ctx, [method]: make(id.split(':')[2]) };
