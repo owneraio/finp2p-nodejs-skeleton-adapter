@@ -5,15 +5,13 @@ import {
   Balance, BusinessError, Destination,
   LedgerAssetIdentifier, ReceiptOperation, Source, failedAssetCreation, successfulAssetCreation, successfulReceiptOperation,
   TokenService,
-  Asset, ExecutionContext, AssetNotFoundError, InstructionCapability, failedReceiptOperation,
+  Asset, ExecutionContext, AssetNotFoundError, InstructionCapability,
   Signature, SwapLeg, SwapOperation, failedSwapOperation, successfulSwapOperation,
 } from '@owneraio/finp2p-nodejs-skeleton-adapter';
 import { logger, ProofProvider } from '@owneraio/finp2p-nodejs-skeleton-adapter';
 import { Transaction } from './model';
 import { Storage } from './storage';
-import {
-  contractRefusal, INSTRUCTION_ISSUE, INSTRUCTION_REDEEM, INSTRUCTION_SWAP, INSTRUCTION_TRANSFER, sampleCapabilities,
-} from './capabilities';
+import { sampleCapabilities, SwapContext, TransferContext } from './contracts';
 import {
   generateId,
 } from './utils';
@@ -80,10 +78,6 @@ export class TokenServiceImpl extends CommonServiceImpl implements TokenService 
   public async issue(idempotencyKey: string, asset: Asset, destination: Destination, quantity: string, exCtx: ExecutionContext | undefined): Promise<ReceiptOperation> {
     logger.info(`Issuing ${quantity} of ${asset.assetId} to ${destination.finId}`);
 
-    const refusal = contractRefusal(sampleCapabilities(), INSTRUCTION_ISSUE, exCtx);
-    if (refusal !== undefined) {
-      return failedReceiptOperation(1, refusal);
-    }
     this.storage.credit(destination.finId, quantity, asset.assetId);
     const tx = new Transaction(quantity, asset, undefined, destination, exCtx, 'issue', undefined);
     this.storage.registerTransaction(tx);
@@ -96,18 +90,16 @@ export class TokenServiceImpl extends CommonServiceImpl implements TokenService 
 
   public async transfer(idempotencyKey: string, nonce: string, source: Source, destination: Destination,
     asset: Asset,
-    quantity: string, signature: Signature, exCtx: ExecutionContext | undefined): Promise<ReceiptOperation> {
+    quantity: string, signature: Signature, exCtx: TransferContext): Promise<ReceiptOperation> {
 
     logger.info(`Transferring ${quantity} of ${asset.assetId} from ${source.finId} to ${destination.finId}`);
 
-    // the router sends back the address of a contract the asset lists, or none for a native instruction;
-    // the address is compared byte for byte, and anything else is refused
-    const refusal = contractRefusal(sampleCapabilities(), INSTRUCTION_TRANSFER, exCtx);
-    if (refusal !== undefined) {
-      return failedReceiptOperation(1, refusal);
+    // serve has checked the contract: a listed gate arrives as exCtx.transfer, and with none the sample moves natively
+    if (exCtx?.transfer) {
+      exCtx.transfer(this.storage, source.finId, destination.finId, quantity, asset.assetId);
+    } else {
+      this.storage.move(source.finId, destination.finId, quantity, asset.assetId);
     }
-
-    this.storage.move(source.finId, destination.finId, quantity, asset.assetId);
     const tx = new Transaction(quantity, asset, source, destination, exCtx, 'transfer', undefined);
     this.storage.registerTransaction(tx);
     let receipt = tx.toReceipt();
@@ -118,14 +110,10 @@ export class TokenServiceImpl extends CommonServiceImpl implements TokenService 
   }
 
   public async swap(idempotencyKey: string, nonce: string, operationId: string, asset: SwapLeg, settlement: SwapLeg,
-    numberOfReceipts: number, deadline: number, exCtx: ExecutionContext | undefined,
+    numberOfReceipts: number, deadline: number, exCtx: SwapContext,
   ): Promise<SwapOperation> {
     logger.info(`Swapping ${asset.quantity} of ${asset.asset.assetId} for ${settlement.quantity} of ${settlement.asset.assetId}`, { operationId, numberOfReceipts });
 
-    const refusal = contractRefusal(sampleCapabilities(), INSTRUCTION_SWAP, exCtx);
-    if (refusal !== undefined) {
-      return failedSwapOperation(1, refusal);
-    }
     if (numberOfReceipts !== 1 && numberOfReceipts !== 2) {
       return failedSwapOperation(1, `numberOfReceipts must be 1 or 2, got ${numberOfReceipts}`);
     }
@@ -136,12 +124,16 @@ export class TokenServiceImpl extends CommonServiceImpl implements TokenService 
       return failedSwapOperation(1, `swap deadline ${deadline} has already passed`);
     }
 
-    this.storage.move(asset.source.finId, asset.destination.finId, asset.quantity, asset.asset.assetId);
+    // serve has checked the contract: a listed venue arrives as exCtx.swap and makes the moves, and with none the sample makes them
+    const move = (from: string, to: string, quantity: string, assetId: string) => (exCtx?.swap
+      ? exCtx.swap(this.storage, from, to, quantity, assetId)
+      : this.storage.move(from, to, quantity, assetId));
+    move(asset.source.finId, asset.destination.finId, asset.quantity, asset.asset.assetId);
     if (numberOfReceipts === 2) {
       try {
-        this.storage.move(settlement.source.finId, settlement.destination.finId, settlement.quantity, settlement.asset.assetId);
+        move(settlement.source.finId, settlement.destination.finId, settlement.quantity, settlement.asset.assetId);
       } catch (e: any) {
-        this.storage.move(asset.destination.finId, asset.source.finId, asset.quantity, asset.asset.assetId);
+        move(asset.destination.finId, asset.source.finId, asset.quantity, asset.asset.assetId);
         return failedSwapOperation(1, e?.message ?? String(e));
       }
     }
@@ -168,10 +160,6 @@ export class TokenServiceImpl extends CommonServiceImpl implements TokenService 
   ): Promise<ReceiptOperation> {
     logger.info(`Redeeming ${quantity} of ${asset.assetId} from ${source.finId}`);
 
-    const refusal = contractRefusal(sampleCapabilities(), INSTRUCTION_REDEEM, exCtx);
-    if (refusal !== undefined) {
-      return failedReceiptOperation(1, refusal);
-    }
     // if (!await verifySignature(signature, source.finId)) {
     //   return failedReceiptOperation(1, 'Signature verification failed');
     // }

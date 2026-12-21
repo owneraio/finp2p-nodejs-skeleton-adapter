@@ -3,6 +3,7 @@ export * from './routes';
 export * from './services';
 export * from './plugins';
 export * from './helpers';
+export * from './contracts';
 export * as workflows from './workflows';
 export * as storage from './storage';
 export * as config from './config';
