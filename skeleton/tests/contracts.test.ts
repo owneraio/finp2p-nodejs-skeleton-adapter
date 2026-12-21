@@ -114,6 +114,21 @@ describe('defineContracts serve', () => {
 
     expect((seen[0] as ContractContext<typeof run, 'swap'>).swap.expires).toBe(true);
   });
+
+  test('the handle is not enumerable: JSON of the context, as the workflow store writes a receipt that carries it, is the context as sent', async () => {
+    // a handle JSON cannot write
+    const run = {
+      'allowance-swap': { swap: (address) => ({ address, chainId: 11155111n }) },
+      'permit2-swap': {},
+    } satisfies Runners<typeof WELL_KNOWN>;
+    const { seen, service } = recording();
+    const sent = ctx(ALLOWANCE, 'caip10');
+
+    await defineContracts(WELL_KNOWN, run).serve(service).swap(...args(sent));
+
+    expect((seen[0] as ContractContext<typeof run, 'swap'>).swap.chainId).toBe(11155111n);
+    expect(JSON.parse(JSON.stringify(seen[0]))).toEqual(sent);
+  });
 });
 
 describe('defineContracts capabilities', () => {
