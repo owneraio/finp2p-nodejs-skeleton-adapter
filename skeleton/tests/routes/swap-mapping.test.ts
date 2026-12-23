@@ -1,4 +1,4 @@
-import { receiptToAPI, swapLegFromAPI } from '../../src/routes/mapping';
+import { receiptToAPI, relatedSwapFromAPI, swapLegFromAPI } from '../../src/routes/mapping';
 import { components } from '../../src/routes/model-gen';
 import { ExecutionContext, Receipt } from '../../src/models';
 
@@ -71,5 +71,49 @@ describe('receiptToAPI counterparty side', () => {
     const r = receiptToAPI(receipt(OWN_ASSET, undefined));
     expect(r.source?.asset.resourceId).toBe(OWN_ASSET);
     expect(r.destination?.asset.resourceId).toBe(CP_ASSET);
+  });
+});
+
+describe('relatedSwapFromAPI', () => {
+  const legAccount = (fid: string, org: string, assetId: string): components['schemas']['ledgerAccountAsset'] => ({
+    finp2pAccount: {
+      account: { type: 'finId', finId: fid, orgId: org, custodian: { orgId: org } },
+      asset: { id: assetId, ledgerIdentifier },
+    },
+  });
+
+  const related: components['schemas']['relatedSwapInstruction'] = {
+    type: 'swap',
+    swapOperationId: 'swap-op-1',
+    asset: {
+      source: { ...legAccount(finId('01'), 'org1', OWN_ASSET), networkAccount: { type: 'walletAccount', address: '0xaaa' } },
+      destination: { ...legAccount(finId('02'), 'org2', CP_ASSET), networkAccount: {} },
+      amount: '10',
+    },
+    settlement: {
+      source: legAccount(finId('02'), 'org2', CP_SETTLEMENT),
+      destination: legAccount(finId('01'), 'org1', OWN_SETTLEMENT),
+      amount: '20',
+    },
+    deadline: 1771200000,
+  };
+
+  test('keeps both asset bindings of each leg, the amount and the deadline', () => {
+    const swap = relatedSwapFromAPI(related);
+    expect(swap.swapOperationId).toBe('swap-op-1');
+    expect(swap.deadline).toBe(1771200000);
+    expect(swap.asset.asset.assetId).toBe(OWN_ASSET);
+    expect(swap.asset.destinationAsset.assetId).toBe(CP_ASSET);
+    expect(swap.asset.amount).toBe('10');
+    expect(swap.settlement.asset.assetId).toBe(CP_SETTLEMENT);
+    expect(swap.settlement.destinationAsset.assetId).toBe(OWN_SETTLEMENT);
+    expect(swap.settlement.amount).toBe('20');
+  });
+
+  test('maps a leg network account to the account, and a none account to no account', () => {
+    const swap = relatedSwapFromAPI(related);
+    expect(swap.asset.source).toEqual({ finId: finId('01'), account: { type: 'walletAccount', address: '0xaaa' } });
+    expect(swap.asset.destination).toEqual({ finId: finId('02') });
+    expect(swap.settlement.source).toEqual({ finId: finId('02') });
   });
 });

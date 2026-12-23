@@ -116,6 +116,60 @@ describe("plan mapper instructions", () => {
     });
   });
 
+  test("maps an authorize instruction with its related swap", () => {
+    const plan = executionFromAPI(planWithInstruction({
+      type: "authorize",
+      source: ledgerAccount(sourceAssetId),
+      destination: ledgerAccount(destAssetId),
+      amount: "5",
+      signature: { signature: "0xsig", template: { type: "hashList", hashGroups: [], hash: "" }, hashFunc: "sha3-256" },
+      expiry: 1771200000,
+      relatedInstruction: {
+        type: "swap",
+        asset: { source: ledgerAccount(sourceAssetId), destination: ledgerAccount(destAssetId), amount: "5" },
+        settlement: { source: ledgerAccount(destAssetId), destination: ledgerAccount(sourceAssetId), amount: "100" },
+        deadline: 1771200000,
+      },
+      relatedInstructionSequence: 3,
+    }));
+
+    expect(plan.instructions[0].operation).toEqual({
+      type: "authorize",
+      asset: sourceAsset,
+      source: finIdAccount,
+      destination: finIdAccount,
+      amount: "5",
+      expiry: 1771200000,
+      relatedInstruction: {
+        type: "swap",
+        asset: {
+          asset: sourceAsset, destinationAsset: destAsset,
+          source: finIdAccount, destination: finIdAccount, amount: "5",
+        },
+        settlement: {
+          asset: destAsset, destinationAsset: sourceAsset,
+          source: finIdAccount, destination: finIdAccount, amount: "100",
+        },
+        deadline: 1771200000,
+      },
+      relatedInstructionSequence: 3,
+    });
+  });
+
+  test("maps a revertAuthorize instruction", () => {
+    const plan = executionFromAPI(planWithInstruction({
+      type: "revertAuthorize",
+      source: ledgerAccount(sourceAssetId),
+      authorizeInstructionSequence: 1,
+    }));
+
+    expect(plan.instructions[0].operation).toEqual({
+      type: "revertAuthorize",
+      source: finIdAccount,
+      authorizeInstructionSequence: 1,
+    });
+  });
+
   test("rejects an unknown instruction type instead of yielding undefined", () => {
     expect(() => executionFromAPI(planWithInstruction({ type: "teleport" })))
       .toThrow(ValidationError);

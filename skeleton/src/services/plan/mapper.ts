@@ -264,6 +264,32 @@ const epOperationFromAPI = (instruction: OpComponents['schemas']['executionPlanO
         amount,
       };
     }
+    case 'authorize': {
+      const { source, destination, amount, expiry, relatedInstruction, relatedInstructionSequence } = instruction;
+      return {
+        type: 'authorize',
+        asset: assetFromFinp2pAsset(source.finp2pAccount.asset),
+        source: finIdAccountFromAPI(source),
+        destination: finIdAccountOptFromAPI(destination),
+        amount,
+        expiry,
+        relatedInstruction: {
+          type: 'swap',
+          asset: swapInstructionLegFromAPI(relatedInstruction.asset),
+          settlement: swapInstructionLegFromAPI(relatedInstruction.settlement),
+          deadline: relatedInstruction.deadline,
+        },
+        relatedInstructionSequence,
+      };
+    }
+    case 'revertAuthorize': {
+      const { source, authorizeInstructionSequence } = instruction;
+      return {
+        type: 'revertAuthorize',
+        source: finIdAccountOptFromAPI(source),
+        authorizeInstructionSequence,
+      };
+    }
     default:
       // A router newer than this adapter's client can send a type absent from the
       // union; without this the switch falls through and yields `undefined`.

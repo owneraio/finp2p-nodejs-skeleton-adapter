@@ -13,6 +13,7 @@ import {
   PlanApprovalService,
   Source,
   TokenService,
+  ValidationError,
   withMoveDestinationAsset,
 } from '../models';
 import { NotSupportedNetworkAccountService } from '../services/accounts';
@@ -32,6 +33,7 @@ import {
   executionContextOptFromAPI,
   operationStatusToAPI, planApprovalOperationToAPI, planProposalFromAPI,
   receiptOperationToAPI,
+  relatedSwapFromAPI,
   signatureFromAPI,
   signatureOptFromAPI,
   sourceFromAPI,
@@ -255,14 +257,17 @@ export const register = (app: Application,
     `/${basePath}/assets/swap`,
     async (req, res) => {
       const ik = req.headers['idempotency-key'] as string | undefined ?? '';
-      const { nonce, operationId, asset, settlement, numberOfReceipts, deadline, executionContext } = req.body;
+      const { nonce, operationId, asset, settlement, numberOfReceipts, deadline, executionContext, role } = req.body;
       // Legs mirror: we send `asset` (source is ours, destination the counterparty's)
       // and receive `settlement` (source is the counterparty's, destination ours).
       const exCtx = executionContextOptFromAPI(executionContext, asset.destination.asset?.resourceId, settlement.source.asset?.resourceId);
 
-      const rsp = await tokenService.swap(ik, nonce, operationId,
+      const args = [ik, nonce, operationId,
         swapLegFromAPI(asset, 'source'), swapLegFromAPI(settlement, 'destination'),
-        numberOfReceipts ?? 1, deadline, exCtx);
+        numberOfReceipts ?? 1, deadline, exCtx] as const;
+      // `role` goes in only when the router sends it: the workflow proxy keys an operation on its
+      // JSON arguments, and a trailing undefined would change the key of every plain swap.
+      const rsp = role ? await tokenService.swap(...args, role) : await tokenService.swap(...args);
 
       res.json(swapOperationToAPI(rsp));
     });
@@ -310,6 +315,30 @@ export const register = (app: Application,
     });
 
   app.post<{},
+  LedgerAPI['schemas']['AuthorizeOperationResponse'],
+  LedgerAPI['schemas']['AuthorizeOperationRequest']>(
+    `/${basePath}/assets/authorize`,
+    async (req, res) => {
+      if (!escrowService.authorize) {
+        throw new NotSupportedError('Authorize is not supported by this adapter');
+      }
+      const ik = req.headers['idempotency-key'] as string | undefined ?? '';
+      const { nonce, operationId, source, destination, quantity, expiry, signature, executionContext, relatedInstruction } = req.body;
+      if (relatedInstruction?.type !== 'swap') {
+        throw new ValidationError(`Unsupported related instruction: ${(relatedInstruction as { type?: string } | undefined)?.type}`);
+      }
+      const src = sourceFromAPI(source);
+      const dst = destinationOptFromAPI(destination);
+      const ast = assetFromAPI(source.asset);
+      const sgn = signatureFromAPI(signature);
+      const exCtx = executionContextOptFromAPI(executionContext);
+
+      const rsp = await escrowService.authorize(ik, nonce, src, dst, ast, quantity, sgn, operationId, expiry,
+        relatedSwapFromAPI(relatedInstruction), exCtx);
+      res.json(receiptOperationToAPI(rsp));
+    });
+
+  app.post<{},
   LedgerAPI['schemas']['ReleaseOperationResponse'],
   LedgerAPI['schemas']['ReleaseOperationRequest']>(
     `/${basePath}/assets/release`,
@@ -332,10 +361,19 @@ export const register = (app: Application,
     `/${basePath}/assets/rollback`,
     async (req, res) => {
       const ik = req.headers['idempotency-key'] as string | undefined ?? '';
-      const { source, quantity, operationId, executionContext } = req.body;
+      const { source, quantity, operationId, executionContext, rollbackType } = req.body;
       const src = sourceFromAPI(source);
       const ast = assetFromAPI(source.asset);
       const exCtx = executionContextOptFromAPI(executionContext);
+
+      // An omitted rollbackType reverts a hold, as before. For 'authorize', operationId is the swapOperationId.
+      if (rollbackType === 'authorize') {
+        if (!escrowService.revertAuthorize) {
+          throw new NotSupportedError('Revert of an authorization is not supported by this adapter');
+        }
+        res.json(receiptOperationToAPI(await escrowService.revertAuthorize(ik, src, ast, quantity, operationId, exCtx)));
+        return;
+      }
 
       const rsp = await escrowService.rollback(ik, src, ast, quantity, operationId, exCtx);
 

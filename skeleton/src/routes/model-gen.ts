@@ -431,6 +431,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/assets/authorize': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+         * Authorize Asset
+         * @description Authorize use of the owner asset
+         */
+    post: operations['authorizeOperation'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/assets/release': {
     parameters: {
       query?: never;
@@ -461,8 +481,8 @@ export interface paths {
     get?: never;
     put?: never;
     /**
-         * Rollback held asset
-         * @description Release back held asset to the owner
+         * Rollback held asset or revert an authorization
+         * @description Release a held asset back to its owner, or revert an authorization.
          */
     post: operations['rollbackOperation'];
     delete?: never;
@@ -650,7 +670,15 @@ export interface components {
              */
       deadline: number;
       executionContext?: components['schemas']['executionContext'];
+      role?: components['schemas']['swapRole'];
     };
+    /**
+         * @description This org's role in the swap, set by the policy target: `executor` executes the leg(s) it
+         *     custodies, `observer` is party to the swap but does not execute. Optional, so adapters
+         *     that do not need it can ignore it.
+         * @enum {string}
+         */
+    swapRole: 'executor' | 'observer';
     /** @description The leg this adapter executes. Its signature is mandatory and covers the FULL swap terms (both legs). */
     swapAssetLeg: {
       source: components['schemas']['account'];
@@ -706,6 +734,43 @@ export interface components {
       executionContext?: components['schemas']['executionContext'];
     };
     HoldOperationResponse: components['schemas']['receiptOperation'];
+    AuthorizeOperationRequest: {
+      nonce: components['schemas']['nonce'];
+      /** @description A unique operation ID assigned to the authorize request. A rollback of this allowance does not use it: it names the swapOperationId of the swap the allowance is for. */
+      operationId: components['schemas']['operationId'];
+      source: components['schemas']['account'];
+      /** @description The destination account from the signed terms (the swap leg's destination owner). A ledger adapter may authorize a different on-chain spender instead, such as a settlement contract. */
+      destination?: components['schemas']['account'];
+      quantity: components['schemas']['quantity'];
+      /**
+             * Format: int64
+             * @description Absolute epoch seconds after which the authorization is no longer valid. Equals the deadline of the related swap; the router always sends it.
+             */
+      expiry?: number;
+      signature: components['schemas']['signature'];
+      executionContext?: components['schemas']['executionContext'];
+      /**
+             * @description The instruction this Authorize backs. Swap is the only variant today; others, such as a
+             *     transfer, may be added. For a swap, the Authorize backs the leg whose source matches this
+             *     request's `source`, and the adapter MUST reject the request if no leg matches `source`,
+             *     `quantity`, or the asset. `expiry` must equal the related instruction's deadline.
+             */
+      relatedInstruction: components['schemas']['relatedInstruction'];
+    };
+    AuthorizeOperationResponse: components['schemas']['receiptOperation'];
+    /** @description A oneof wrapper for the instruction an Authorize backs. */
+    relatedInstruction: components['schemas']['relatedSwapInstruction'];
+    /** @description The swap variant of relatedInstruction. */
+    relatedSwapInstruction: components['schemas']['swapInstruction'] & {
+      /** @description The operationId of the swap this Authorize backs */
+      swapOperationId: components['schemas']['operationId'];
+    } & {
+      /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+      type: 'swap';
+    };
     ReleaseOperationRequest: {
       /** @description The operation ID from the hold request, required to authorize the asset release */
       operationId: string;
@@ -716,14 +781,21 @@ export interface components {
       executionContext?: components['schemas']['executionContext'];
     };
     ReleaseOperationResponse: components['schemas']['receiptOperation'];
+    /**
+         * @description What a rollback reverts: a prior hold or a prior authorization. An omitted value reverts a hold (the endpoint's original, backward-compatible behaviour).
+         * @enum {string}
+         */
+    rollbackType: 'hold' | 'authorize';
     RollbackOperationRequest: {
-      /** @description The operation ID from the hold request, required to revert the asset hold */
+      /** @description The operationId of the operation being reverted: the hold's for rollbackType 'hold' (the default). For rollbackType 'authorize', the swapOperationId of the swap the allowance is for, as sent in the authorize request's relatedInstruction; with source it names the allowance. */
       operationId: string;
       source: components['schemas']['account'];
-      /** @description How many units of the asset tokens */
+      /** @description How many units to revert. For rollbackType 'authorize', '0' means revoke the entire remaining allowance. */
       quantity: string;
       executionContext?: components['schemas']['executionContext'];
+      rollbackType?: components['schemas']['rollbackType'];
     };
+    /** @description The result of a rollback: a 'release' receipt for rollbackType 'hold', a 'revertAuthorize' receipt for 'authorize'. */
     RollbackOperationResponse: components['schemas']['receiptOperation'];
     GetOperationStatusRequest: {
       /** @description correlation id of an operation */
@@ -933,6 +1005,18 @@ export interface components {
     };
     assetCreateResponse: {
       ledgerAssetInfo: components['schemas']['ledgerAssetInfo'];
+      /** @description The asset's capability list. Absent means the adapter reports no list and the router applies its full instruction set; an empty array means the asset supports nothing. */
+      capabilities?: components['schemas']['instructionCapabilities'][];
+    };
+    /** @description One instruction the asset supports on its ledger and whether it can run natively. */
+    instructionCapabilities: {
+      /** @description The instruction type. This is a string on purpose, so that the router can reject an invalid list with its own error instead of failing to decode the response. The valid values are INSTRUCTION_HOLD, INSTRUCTION_TRANSFER, INSTRUCTION_RELEASE, INSTRUCTION_ISSUE, INSTRUCTION_REVERT_HOLD, INSTRUCTION_REDEEM, INSTRUCTION_MOVE, INSTRUCTION_SWAP, INSTRUCTION_AUTHORIZE and INSTRUCTION_REVERT_AUTHORIZE. An asset supports INSTRUCTION_AUTHORIZE and INSTRUCTION_REVERT_AUTHORIZE only when its list names them: an asset whose adapter reports no list does not. Report the two only to a router that supports the AUTHORIZE instruction, since an earlier router treats them as any other unknown value. Any other value, and INSTRUCTION_AWAIT (a router step), makes the capability list invalid, and the router answers error 7361. */
+      instructionType: string;
+      /**
+             * @description Native means the router names no contract and the adapter runs the instruction its own way.
+             * @default false
+             */
+      native: boolean;
     };
     depositOperation: components['schemas']['OperationBase'] & {
       error?: components['schemas']['depositOperationErrorInformation'];
@@ -1190,8 +1274,12 @@ export interface components {
       /** @description The Operation id */
       operationId?: string;
     };
+    /** @description How many units of the asset tokens */
+    quantity: string;
+    /** @description The id the router assigns to a ledger operation */
+    operationId: string;
     /** @enum {string} */
-    operationType: 'issue' | 'transfer' | 'hold' | 'release' | 'redeem' | 'move' | 'swap';
+    operationType: 'issue' | 'transfer' | 'hold' | 'release' | 'redeem' | 'move' | 'swap' | 'authorize' | 'revertAuthorize';
     ledgerAssetInfo: {
       ledgerIdentifier: components['schemas']['ledgerAssetIdentifier'];
       ledgerReference?: components['schemas']['contractDetails'];
@@ -1676,6 +1764,115 @@ export interface components {
     };
     noneAccount: Record<string, never>;
     networkAccount: components['schemas']['walletAccount'] | components['schemas']['caip10Account'] | components['schemas']['custodialAccount'] | components['schemas']['noneAccount'];
+    /** @description Organization Id */
+    orgId: string;
+    custodian: {
+      orgId: components['schemas']['orgId'];
+    };
+    finIdAccount: {
+      /** @enum {string} */
+      type: 'finId';
+      finId: components['schemas']['finId'];
+      orgId: components['schemas']['orgId'];
+      custodian: components['schemas']['custodian'];
+    };
+    /** @description describes account and asset information */
+    finp2pAssetAccount: {
+      account: components['schemas']['finIdAccount'];
+      asset: components['schemas']['finp2pAsset'];
+      /**
+             * @description Optional. Investor network account to use for this leg. Must have been
+             *     previously bound via `POST /profiles/investor/{investorId}/account`.
+             *     Whitelist-validated against `investor.data.accounts[org][asset]`
+             *     before forwarding to the LA. Failure → error code 7351 (AccountNotWhitelistedErr, 400).
+             */
+      networkAccount?: components['schemas']['networkAccount'];
+    };
+    /** @description describes account information */
+    ledgerAccountAsset: {
+      finp2pAccount: components['schemas']['finp2pAssetAccount'];
+      networkAccount?: components['schemas']['networkAccount'];
+    };
+    /** @description ordered list of hash groups */
+    'schemas-hashListTemplate': {
+      /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+      type: 'hashList';
+      /**
+             * @description This version identifies the HashList template specification revision.
+             *     When omitted, the verifier resolves the version from the
+             *     router/ledger/asset-profile resolver chain.
+             */
+      templateVersion?: number;
+      hashGroups: components['schemas']['hashGroup'][];
+      /** @description hex representation of the combined hash groups hash value */
+      hash: string;
+    };
+    'schemas-EIP712FieldDefinition': {
+      name?: string;
+      type?: string;
+    };
+    'schemas-EIP712TypeDefinition': {
+      name?: string;
+      fields?: components['schemas']['schemas-EIP712FieldDefinition'][];
+    };
+    'schemas-EIP712Types': {
+      definitions?: components['schemas']['schemas-EIP712TypeDefinition'][];
+    };
+    'schemas-EIP712Template': {
+      /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+      type: 'EIP712';
+      /**
+             * @description Template shape version. When omitted, the verifier resolves the
+             *     version from the router/ledger/asset-profile resolver chain.
+             *     Not to be confused with EIP712Domain.version (the EIP-712
+             *     contract domain version). See pkg/signature/specs/eip712/ for
+             *     versioned specs.
+             */
+      templateVersion?: number;
+      domain: components['schemas']['EIP712Domain'];
+      message: {
+        [key: string]: components['schemas']['EIP712TypedValue'];
+      };
+      types: components['schemas']['schemas-EIP712Types'];
+      primaryType: string;
+      /** @description hex representation of template hash */
+      hash: string;
+    };
+    'schemas-signatureTemplate': components['schemas']['schemas-hashListTemplate'] | components['schemas']['schemas-EIP712Template'];
+    /** @description represent a signature template information */
+    'schemas-signature': {
+      /** @description hex representation of the signature */
+      signature: string;
+      template: components['schemas']['schemas-signatureTemplate'];
+      hashFunc: components['schemas']['hashFunction'];
+    };
+    swapInstructionLeg: {
+      source: components['schemas']['ledgerAccountAsset'];
+      destination: components['schemas']['ledgerAccountAsset'];
+      amount: string;
+      signature?: components['schemas']['schemas-signature'];
+    };
+    /**
+         * @description Atomic exchange of two legs in one ledger transaction: both legs settle together or
+         *     neither does. Both legs must be on the same ledger.
+         */
+    swapInstruction: {
+      /** @enum {string} */
+      type: 'swap';
+      asset: components['schemas']['swapInstructionLeg'];
+      settlement: components['schemas']['swapInstructionLeg'];
+      /**
+             * Format: int64
+             * @description Swap expiry as absolute epoch seconds; identical on both legs. Expiry refunds.
+             */
+      deadline: number;
+    };
   };
   responses: never;
   parameters: never;
@@ -2699,6 +2896,33 @@ export interface operations {
                      *     }
                      */
           'application/json': components['schemas']['APIErrors'];
+        };
+      };
+    };
+  };
+  authorizeOperation: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description hex encoding of a 32-byte payload consisting of 24 random bytes + 8-byte epoch timestamp (seconds) */
+        'Idempotency-Key': string;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['AuthorizeOperationRequest'];
+      };
+    };
+    responses: {
+      /** @description successful operation */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AuthorizeOperationResponse'];
         };
       };
     };
