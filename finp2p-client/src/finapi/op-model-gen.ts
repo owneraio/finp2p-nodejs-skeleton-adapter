@@ -1534,8 +1534,20 @@ export interface components {
       ledgerIdentifier: components['schemas']['ledgerAssetIdentifier'];
       ledgerReference?: components['schemas']['contractDetails'];
     };
+    /** @description One instruction the asset supports on its ledger and whether it can run natively. */
+    instructionCapabilities: {
+      /** @description The instruction type. This is a string on purpose, so that the router can reject an invalid list with its own error instead of failing to decode the response. The valid values are INSTRUCTION_HOLD, INSTRUCTION_TRANSFER, INSTRUCTION_RELEASE, INSTRUCTION_ISSUE, INSTRUCTION_REVERT_HOLD, INSTRUCTION_REDEEM, INSTRUCTION_MOVE, INSTRUCTION_SWAP, INSTRUCTION_AUTHORIZE and INSTRUCTION_REVERT_AUTHORIZE. An asset supports INSTRUCTION_AUTHORIZE and INSTRUCTION_REVERT_AUTHORIZE only when its list names them: an asset whose adapter reports no list does not. Report the two only to a router that supports the AUTHORIZE instruction, since an earlier router treats them as any other unknown value. Any other value, and INSTRUCTION_AWAIT (a router step), makes the capability list invalid, and the router answers error 7361. */
+      instructionType: string;
+      /**
+             * @description Native means the router names no contract and the adapter runs the instruction its own way.
+             * @default false
+             */
+      native: boolean;
+    };
     assetCreateResponse: {
       ledgerAssetInfo: components['schemas']['ledgerAssetInfo'];
+      /** @description The asset's capability list. Absent means the adapter reports no list and the router applies its full instruction set; an empty array means the asset supports nothing. */
+      capabilities?: components['schemas']['instructionCapabilities'][];
     };
     createAssetOperation: components['schemas']['OperationBase'] & {
       error?: components['schemas']['createAssetOperationErrorInformation'];
@@ -1782,7 +1794,7 @@ export interface components {
       operationId?: string;
     };
     /** @enum {string} */
-    operationType: 'issue' | 'transfer' | 'hold' | 'release' | 'redeem' | 'move' | 'swap';
+    operationType: 'issue' | 'transfer' | 'hold' | 'release' | 'redeem' | 'move' | 'swap' | 'authorize' | 'revertAuthorize';
     receiptExecutionContext: {
       executionPlanId: string;
       instructionSequenceNumber: number;
@@ -2702,6 +2714,48 @@ export interface components {
       amount: string;
       signature?: components['schemas']['schemas-signature'];
     };
+    /** @description The instruction an Authorize backs. Swap is the only variant today. */
+    authorizeRelatedInstruction: components['schemas']['swapInstruction'];
+    /**
+         * @description Grants an on-chain allowance from the source against the asset, after verifying the
+         *     source's signed terms. The spender may later pull up to this quantity; funds stay with
+         *     the owner until the related instruction executes.
+         */
+    authorizeInstruction: {
+      /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+      type: 'authorize';
+      source: components['schemas']['ledgerAccountAsset'];
+      destination?: components['schemas']['ledgerAccountAsset'];
+      amount: string;
+      signature: components['schemas']['schemas-signature'];
+      /**
+             * Format: int64
+             * @description Absolute epoch seconds after which the authorization is no longer valid. Equals the deadline of the related swap; the router always sends it.
+             */
+      expiry?: number;
+      relatedInstruction: components['schemas']['authorizeRelatedInstruction'];
+      /**
+             * Format: uint32
+             * @description Plan sequence of the instruction this Authorize backs.
+             */
+      relatedInstructionSequence: number;
+    };
+    revertAuthorizeInstruction: {
+      /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+      type: 'revertAuthorize';
+      source?: components['schemas']['ledgerAccountAsset'];
+      /**
+             * Format: uint32
+             * @description Reference to the associated Authorize instruction sequence in the execution plan.
+             */
+      authorizeInstructionSequence: number;
+    };
     revertHoldInstruction: {
       /**
              * @description discriminator enum property added by openapi-typescript
@@ -2711,7 +2765,7 @@ export interface components {
       source?: components['schemas']['ledgerAccountAsset'];
       destination: components['schemas']['ledgerAccountAsset'];
     };
-    executionPlanOperation: components['schemas']['holdInstruction'] | components['schemas']['releaseInstruction'] | components['schemas']['issueInstruction'] | components['schemas']['transferInstruction'] | components['schemas']['awaitInstruction'] | components['schemas']['revertHoldInstruction'] | components['schemas']['redemptionInstruction'] | components['schemas']['swapInstruction'] | components['schemas']['moveInstruction'];
+    executionPlanOperation: components['schemas']['holdInstruction'] | components['schemas']['releaseInstruction'] | components['schemas']['issueInstruction'] | components['schemas']['transferInstruction'] | components['schemas']['awaitInstruction'] | components['schemas']['revertHoldInstruction'] | components['schemas']['redemptionInstruction'] | components['schemas']['swapInstruction'] | components['schemas']['moveInstruction'] | components['schemas']['authorizeInstruction'] | components['schemas']['revertAuthorizeInstruction'];
     executionInstruction: {
       /** Format: uint32 */
       sequence: number;
