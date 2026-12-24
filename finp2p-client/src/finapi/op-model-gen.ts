@@ -1534,20 +1534,8 @@ export interface components {
       ledgerIdentifier: components['schemas']['ledgerAssetIdentifier'];
       ledgerReference?: components['schemas']['contractDetails'];
     };
-    /** @description One instruction the asset supports on its ledger and whether it can run natively. */
-    instructionCapabilities: {
-      /** @description The instruction type. This is a string on purpose, so that the router can reject an invalid list with its own error instead of failing to decode the response. The valid values are INSTRUCTION_HOLD, INSTRUCTION_TRANSFER, INSTRUCTION_RELEASE, INSTRUCTION_ISSUE, INSTRUCTION_REVERT_HOLD, INSTRUCTION_REDEEM, INSTRUCTION_MOVE, INSTRUCTION_SWAP, INSTRUCTION_AUTHORIZE and INSTRUCTION_REVERT_AUTHORIZE. An asset supports INSTRUCTION_AUTHORIZE and INSTRUCTION_REVERT_AUTHORIZE only when its list names them: an asset whose adapter reports no list does not. Report the two only to a router that supports the AUTHORIZE instruction, since an earlier router treats them as any other unknown value. Any other value, and INSTRUCTION_AWAIT (a router step), makes the capability list invalid, and the router answers error 7361. */
-      instructionType: string;
-      /**
-             * @description Native means the router names no contract and the adapter runs the instruction its own way.
-             * @default false
-             */
-      native: boolean;
-    };
     assetCreateResponse: {
       ledgerAssetInfo: components['schemas']['ledgerAssetInfo'];
-      /** @description The asset's capability list. Absent means the adapter reports no list and the router applies its full instruction set; an empty array means the asset supports nothing. */
-      capabilities?: components['schemas']['instructionCapabilities'][];
     };
     createAssetOperation: components['schemas']['OperationBase'] & {
       error?: components['schemas']['createAssetOperationErrorInformation'];
