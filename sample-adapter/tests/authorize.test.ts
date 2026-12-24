@@ -116,6 +116,7 @@ describe('authorize', () => {
     ['source', OTHER, SECURITY, '10'],
     ['asset', SELLER, CASH, '10'],
     ['quantity', SELLER, SECURITY, '11'],
+    ['a fractional quantity', SELLER, SECURITY, '10.5'],
   ])('refuses a request that matches no leg by %s', async (_, finId, assetId, quantity) => {
     const rs = relatedSwap();
     const asset = assetId === SECURITY ? ledger.security : ledger.cash;
@@ -192,6 +193,14 @@ describe('revertAuthorize', () => {
     await authorizeAsset(rs);
 
     await expect(revertAsset(rs, '4')).rejects.toThrow(BusinessError);
+    expect(balance(SELLER, ledger.security)).toBe('90');
+  });
+
+  test('refuses a fractional quantity instead of reading it as 0', async () => {
+    const rs = relatedSwap();
+    await authorizeAsset(rs);
+
+    await expect(revertAsset(rs, '0.9')).rejects.toThrow(BusinessError);
     expect(balance(SELLER, ledger.security)).toBe('90');
   });
 
