@@ -1,5 +1,5 @@
 import { Asset, BusinessError } from '@owneraio/finp2p-nodejs-skeleton-adapter';
-import { HoldOperation, Transaction } from './model';
+import { Authorization, HoldOperation, Transaction } from './model';
 import { Account } from './accounts';
 
 export class Storage {
@@ -11,6 +11,8 @@ export class Storage {
   private accounts: Record<string, Account> = {};
 
   private holdOperations: Record<string, HoldOperation> = {};
+
+  private authorizations: Record<string, Authorization> = {};
 
   registerTransaction(tx: Transaction) {
     this.transactions[tx.id] = tx;
@@ -41,6 +43,14 @@ export class Storage {
 
   removeHoldOperation(operationId: string) {
     delete this.holdOperations[operationId];
+  }
+
+  saveAuthorization(swapOperationId: string, authorization: Authorization) {
+    this.authorizations[`${swapOperationId}/${authorization.finId}/${authorization.assetId}`] = authorization;
+  }
+
+  getAuthorization(swapOperationId: string, finId: string, assetId: string): Authorization | undefined {
+    return this.authorizations[`${swapOperationId}/${finId}/${assetId}`];
   }
 
   getBalance(finId: string, assetId: string): string {
