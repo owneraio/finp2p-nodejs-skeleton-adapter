@@ -14,7 +14,7 @@ import {
   AssetCreationResult, OperationMetadata, ValidationError, PlanProposal,
   NetworkAccount, NetworkAccountRecord, BindInfo, AccountOperation,
   AccountInvalidShapeError,
-  SwapLeg, SwapOperation,
+  SwapLeg, SwapOperation, RelatedSwap, RelatedSwapLeg,
 } from '../models';
 import { components } from './model-gen';
 import { LedgerAPI } from './index';
@@ -566,6 +566,38 @@ export const swapLegFromAPI = (
     destination: destinationFromAPI(leg.destination),
     quantity: leg.quantity,
     signature: leg.signature ? signatureFromAPI(leg.signature) : undefined,
+  };
+};
+
+/** A leg account of the related swap. The router leaves out a network account the plan does not have. */
+const relatedSwapAccountFromAPI = (account: components['schemas']['ledgerAccountAsset']): Source => {
+  const { finp2pAccount, networkAccount } = account;
+  const result: Source = { finId: finp2pAccount.account.finId };
+  // A `noneAccount` has no type: the leg has no network account then.
+  if (networkAccount && 'type' in networkAccount) {
+    result.account = ledgerAccountFromAPI(networkAccount as LedgerAccountAPI);
+  }
+  return result;
+};
+
+const relatedSwapLegFromAPI = (leg: components['schemas']['swapInstructionLeg']): RelatedSwapLeg => {
+  const { source, destination, amount } = leg;
+  return {
+    asset: assetFromAPI(source.finp2pAccount.asset),
+    destinationAsset: assetFromAPI(destination.finp2pAccount.asset),
+    source: relatedSwapAccountFromAPI(source),
+    destination: relatedSwapAccountFromAPI(destination),
+    amount,
+  };
+};
+
+export const relatedSwapFromAPI = (related: components['schemas']['relatedSwapInstruction']): RelatedSwap => {
+  const { swapOperationId, asset, settlement, deadline } = related;
+  return {
+    swapOperationId,
+    asset: relatedSwapLegFromAPI(asset),
+    settlement: relatedSwapLegFromAPI(settlement),
+    deadline,
   };
 };
 

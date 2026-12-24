@@ -38,12 +38,12 @@ Note: `tokenService` implements both `TokenService`, `CommonService`, and `Healt
 
 ### In-memory services (`src/services/inmemory/`)
 
-- **`storage.ts`** &mdash; `Storage` &mdash; in-memory maps for assets, accounts, and hold operations. Tracks balances per (finId, assetId) pair.
+- **`storage.ts`** &mdash; `Storage` &mdash; in-memory maps for assets, accounts, hold operations and AUTHORIZE reserves. Tracks balances per (finId, assetId) pair.
 - **`accounts.ts`** &mdash; `Account` &mdash; balance tracking with credit/debit operations.
-- **`tokens.ts`** &mdash; `TokenServiceImpl` implements `TokenService`: create asset, issue (mint), transfer, swap (one or both legs, receipts share a transaction id), redeem (burn), balance queries. Generates receipts with optional ledger proofs.
-- **`escrow.ts`** &mdash; `EscrowServiceImpl` implements `EscrowService`: hold (escrow funds), release (to destination), rollback (return to source).
+- **`tokens.ts`** &mdash; `TokenServiceImpl` implements `TokenService`: create asset, issue (mint), transfer, swap (one or both legs, receipts share a transaction id), redeem (burn), balance queries. Generates receipts with optional ledger proofs. A swap with a `role` (sent only with AUTHORIZE) spends the AUTHORIZE reserve of each own leg instead of the balance. A missing reserve fails the swap, so the router reverts. The in-memory ledger does not see the other adapter, so an `observer` settles its own leg as the `executor` does.
+- **`escrow.ts`** &mdash; `EscrowServiceImpl` implements `EscrowService`: hold (escrow funds), release (to destination), rollback (return to source), authorize (reserve the own leg of the related swap by swap operation id, finId and assetId, a receipt with no destination and no proof), revertAuthorize (return the reserve, quantity `0` means all, refused after the swap spent it).
 - **`common.ts`** &mdash; `CommonServiceImpl` &mdash; base class providing receipt storage, health checks, and `getReceipt`/`operationStatus` from in-memory transaction log.
-- **`model.ts`** &mdash; `Transaction`, `HoldOperation` &mdash; internal models for building receipts.
+- **`model.ts`** &mdash; `Transaction`, `HoldOperation`, `Authorization` &mdash; internal models for building receipts.
 
 ### Plugins (`src/plugins/`)
 

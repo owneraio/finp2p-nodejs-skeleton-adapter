@@ -24,6 +24,18 @@ export type HoldOperation = {
   quantity: string
 };
 
+/** The reserve of an AUTHORIZE, keyed by swap operation id, finId and assetId. A role swap spends it. */
+export type Authorization = {
+  finId: string
+  assetId: string
+  quantity: string
+  state: 'authorized' | 'executed' | 'reverted'
+  /** id of the `authorize` transaction */
+  lockTx: string
+  /** id of the `revertAuthorize` transaction */
+  unlockTx?: string
+};
+
 export class Transaction {
 
   id: string;
