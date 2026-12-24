@@ -421,18 +421,9 @@ export const pendingPlan = (correlationId: string, metadata: OperationMetadata |
 
 // -------------------------------------------------------------------
 
-/** One instruction the asset supports, mirrors `instructionCapabilities` from the OAS. Native entries only. */
-export type InstructionCapability = {
-  /** For example `INSTRUCTION_AUTHORIZE`. A string, as in the OAS: the router validates the list. */
-  instructionType: string;
-  native: boolean;
-};
-
 export type AssetCreationResult = {
   ledgerIdentifier: LedgerAssetIdentifier;
   reference: LedgerReference | undefined;
-  /** The asset's capability list. Absent: the router applies its full set, which has no AUTHORIZE. */
-  capabilities?: InstructionCapability[];
 };
 
 export type SuccessfulAssetCreation = {

@@ -326,7 +326,7 @@ export const ledgerReferenceOptToAPI = (reference: LedgerReference | undefined):
 };
 
 export const assetCreateResultToAPI = (result: AssetCreationResult): components['schemas']['assetCreateResponse'] => {
-  const { ledgerIdentifier, reference, capabilities } = result;
+  const { ledgerIdentifier, reference } = result;
   return {
     ledgerAssetInfo: {
       ledgerIdentifier: {
@@ -337,7 +337,6 @@ export const assetCreateResultToAPI = (result: AssetCreationResult): components[
       },
       ledgerReference: ledgerReferenceOptToAPI(reference),
     },
-    capabilities: capabilities?.map(({ instructionType, native }) => ({ instructionType, native })),
   };
 };
 
