@@ -221,7 +221,7 @@ describe('revertAuthorize', () => {
     expect(balance(SELLER, ledger.security)).toBe('100');
   });
 
-  test('refuses after the swap spent the reserve, as vanilla does', async () => {
+  test('refuses after the swap spent the reserve', async () => {
     const rs = relatedSwap();
     await authorizeAsset(rs);
     receiptsOf(await swap(rs, 1, 'executor'));

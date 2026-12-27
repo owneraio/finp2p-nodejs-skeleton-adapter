@@ -134,7 +134,7 @@ export class EscrowServiceImpl extends CommonServiceImpl implements EscrowServic
 
   /**
    * REVERT_AUTHORIZE: give the reserve of `swapOperationId` back to `source`. Quantity '0' means the whole reserve.
-   * A second revert answers the same receipt. After the swap spent the reserve the revert is refused, as in vanilla.
+   * A second revert answers the same receipt. After the swap spent the reserve the revert is refused.
    */
   public async revertAuthorize(idempotencyKey: string, source: Source, asset: Asset, quantity: string, swapOperationId: string,
     exCtx: ExecutionContext | undefined,
