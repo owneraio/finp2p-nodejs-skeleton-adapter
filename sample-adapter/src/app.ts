@@ -98,6 +98,8 @@ function createApp(orgId: string, finP2PClient: FinP2PClient | undefined, config
       'hold',
       'release',
       'rollback',
+      'authorize',
+      'revertAuthorize',
     );
     paymentsService = workflows.createServiceProxy(ready, workflowStorage, finP2PClient, paymentsService,
       'getDepositInstruction',
