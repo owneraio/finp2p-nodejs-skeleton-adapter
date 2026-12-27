@@ -2942,6 +2942,48 @@ export interface components {
       amount: string;
       signature?: components['schemas']['signature'];
     };
+    /** @description The instruction an Authorize backs. Swap is the only variant today. */
+    authorizeRelatedInstruction: components['schemas']['swapInstruction'];
+    /**
+         * @description Grants an on-chain allowance from the source against the asset, after verifying the
+         *     source's signed terms. The spender may later pull up to this quantity; funds stay with
+         *     the owner until the related instruction executes.
+         */
+    authorizeInstruction: {
+      /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+      type: 'authorize';
+      source: components['schemas']['ledgerAccountAsset'];
+      destination?: components['schemas']['ledgerAccountAsset'];
+      amount: string;
+      signature: components['schemas']['signature'];
+      /**
+             * Format: int64
+             * @description Absolute epoch seconds after which the authorization is no longer valid. Equals the deadline of the related swap; the router always sends it.
+             */
+      expiry?: number;
+      relatedInstruction: components['schemas']['authorizeRelatedInstruction'];
+      /**
+             * Format: uint32
+             * @description Plan sequence of the instruction this Authorize backs.
+             */
+      relatedInstructionSequence: number;
+    };
+    revertAuthorizeInstruction: {
+      /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+      type: 'revertAuthorize';
+      source?: components['schemas']['ledgerAccountAsset'];
+      /**
+             * Format: uint32
+             * @description Reference to the associated Authorize instruction sequence in the execution plan.
+             */
+      authorizeInstructionSequence: number;
+    };
     revertHoldInstruction: {
       /**
              * @description discriminator enum property added by openapi-typescript
@@ -2951,7 +2993,7 @@ export interface components {
       source?: components['schemas']['ledgerAccountAsset'];
       destination: components['schemas']['ledgerAccountAsset'];
     };
-    executionPlanOperation: components['schemas']['holdInstruction'] | components['schemas']['releaseInstruction'] | components['schemas']['issueInstruction'] | components['schemas']['transferInstruction'] | components['schemas']['awaitInstruction'] | components['schemas']['revertHoldInstruction'] | components['schemas']['redemptionInstruction'] | components['schemas']['swapInstruction'] | components['schemas']['moveInstruction'];
+    executionPlanOperation: components['schemas']['holdInstruction'] | components['schemas']['releaseInstruction'] | components['schemas']['issueInstruction'] | components['schemas']['transferInstruction'] | components['schemas']['awaitInstruction'] | components['schemas']['revertHoldInstruction'] | components['schemas']['redemptionInstruction'] | components['schemas']['swapInstruction'] | components['schemas']['moveInstruction'] | components['schemas']['authorizeInstruction'] | components['schemas']['revertAuthorizeInstruction'];
     executionInstruction: {
       /** Format: uint32 */
       sequence: number;
