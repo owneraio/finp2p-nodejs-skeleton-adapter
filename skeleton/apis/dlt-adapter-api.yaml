@@ -824,6 +824,32 @@ paths:
                 errors:
                   - code: 2202
                     message: 'Internal service failure'
+  /assets/authorize:
+    post:
+      tags:
+        - 'escrow'
+      summary: 'Authorize Asset'
+      description: 'Authorize use of the owner asset'
+      operationId: 'authorizeOperation'
+      parameters:
+        - in: 'header'
+          name: 'Idempotency-Key'
+          description: 'hex encoding of a 32-byte payload consisting of 24 random bytes + 8-byte epoch timestamp (seconds)'
+          schema:
+            type: 'string'
+          required: true
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuthorizeOperationRequest'
+      responses:
+        '200':
+          description: 'successful operation'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthorizeOperationResponse'
   /assets/release:
     post:
       tags:
@@ -874,8 +900,9 @@ paths:
     post:
       tags:
         - 'escrow'
-      summary: 'Rollback held asset'
-      description: 'Release back held asset to the owner'
+      summary: 'Rollback held asset or revert an authorization'
+      description: |
+        Release a held asset back to its owner, or revert an authorization.
       operationId: 'rollbackOperation'
       parameters:
         - in: 'header'
@@ -1270,6 +1297,15 @@ components:
             if its chain needs one. Expiry refunds; there is no cancel path.
         executionContext:
           $ref: '#/components/schemas/executionContext'
+        role:
+          $ref: '#/components/schemas/swapRole'
+    swapRole:
+      type: 'string'
+      description: |
+        This org's role in the swap, set by the policy target: `executor` executes the leg(s) it
+        custodies, `observer` is party to the swap but does not execute. Optional, so adapters
+        that do not need it can ignore it.
+      enum: ['executor', 'observer']
     swapAssetLeg:
       type: 'object'
       description: 'The leg this adapter executes. Its signature is mandatory and covers the FULL swap terms (both legs).'
@@ -1368,6 +1404,60 @@ components:
     HoldOperationResponse:
       allOf:
         - $ref: '#/components/schemas/receiptOperation'
+    AuthorizeOperationRequest:
+      type: 'object'
+      required: ['nonce', 'operationId', 'source', 'quantity', 'signature', 'relatedInstruction']
+      properties:
+        nonce:
+          $ref: 'common-external-components.yaml#/components/schemas/nonce'
+        operationId:
+          $ref: '#/components/schemas/operationId'
+          description: 'A unique operation ID assigned to the authorize request. A rollback of this allowance does not use it: it names the swapOperationId of the swap the allowance is for.'
+        source:
+          $ref: '#/components/schemas/account'
+        destination:
+          description: "The destination account from the signed terms (the swap leg's destination owner). A ledger adapter may authorize a different on-chain spender instead, such as a settlement contract."
+          $ref: '#/components/schemas/account'
+        quantity:
+          $ref: '#/components/schemas/quantity'
+        expiry:
+          type: 'integer'
+          format: 'int64'
+          description: 'Absolute epoch seconds after which the authorization is no longer valid. Equals the deadline of the related swap; the router always sends it.'
+        signature:
+          $ref: '#/components/schemas/signature'
+        executionContext:
+          $ref: '#/components/schemas/executionContext'
+        relatedInstruction:
+          description: |
+            The instruction this Authorize backs. Swap is the only variant today; others, such as a
+            transfer, may be added. For a swap, the Authorize backs the leg whose source matches this
+            request's `source`, and the adapter MUST reject the request if no leg matches `source`,
+            `quantity`, or the asset. `expiry` must equal the related instruction's deadline.
+          $ref: '#/components/schemas/relatedInstruction'
+    AuthorizeOperationResponse:
+      allOf:
+        - $ref: '#/components/schemas/receiptOperation'
+    relatedInstruction:
+      description: |
+        A oneof wrapper for the instruction an Authorize backs.
+      oneOf:
+        - $ref: '#/components/schemas/relatedSwapInstruction'
+      discriminator:
+        propertyName: 'type'
+        mapping:
+          swap: '#/components/schemas/relatedSwapInstruction'
+    relatedSwapInstruction:
+      description: |
+        The swap variant of relatedInstruction.
+      allOf:
+        - $ref: 'common-external-components.yaml#/components/schemas/swapInstruction'
+        - type: 'object'
+          required: ['swapOperationId']
+          properties:
+            swapOperationId:
+              $ref: '#/components/schemas/operationId'
+              description: 'The operationId of the swap this Authorize backs'
     ReleaseOperationRequest:
       type: 'object'
       required: ['operationId', 'source', 'destination', 'quantity']
@@ -1391,25 +1481,36 @@ components:
     ReleaseOperationResponse:
       allOf:
         - $ref: '#/components/schemas/receiptOperation'
+    rollbackType:
+      type: 'string'
+      enum: ['hold', 'authorize']
+      description: >-
+        What a rollback reverts: a prior hold or a prior authorization. An omitted value reverts a hold
+        (the endpoint's original, backward-compatible behaviour).
     RollbackOperationRequest:
       type: 'object'
       required: ['operationId', 'source', 'quantity']
       properties:
         operationId:
           type: 'string'
-          description: 'The operation ID from the hold request, required to revert the asset hold'
+          description: "The operationId of the operation being reverted: the hold's for rollbackType 'hold' (the default). For rollbackType 'authorize', the swapOperationId of the swap the allowance is for, as sent in the authorize request's relatedInstruction; with source it names the allowance."
           pattern: '.*\S.*'
           x-autoMinLength: true
         source:
           $ref: '#/components/schemas/account'
         quantity:
           type: 'string'
-          description: 'How many units of the asset tokens'
+          description: "How many units to revert. For rollbackType 'authorize', '0' means revoke the entire remaining allowance."
           pattern: '.*\S.*'
           x-autoMinLength: true
         executionContext:
           $ref: '#/components/schemas/executionContext'
+        rollbackType:
+          $ref: '#/components/schemas/rollbackType'
     RollbackOperationResponse:
+      description: >-
+        The result of a rollback: a 'release' receipt for rollbackType 'hold', a 'revertAuthorize'
+        receipt for 'authorize'.
       allOf:
         - $ref: '#/components/schemas/receiptOperation'
     GetOperationStatusRequest:
@@ -2183,11 +2284,22 @@ components:
           description: 'The Operation id'
           pattern: '.*\S.*'
           x-autoMinLength: true
+    quantity:
+      type: 'string'
+      description: 'How many units of the asset tokens'
+      pattern: '.*\S.*'
+      x-autoMinLength: true
+    operationId:
+      type: 'string'
+      description: 'The id the router assigns to a ledger operation'
+      pattern: '.*\S.*'
+      x-autoMinLength: true
     operationType:
       type: 'string'
       # A receipt attests one movement, and that movement is a `swap` whichever adapter submitted the
-      # leg - `numberOfReceipts` decides who submits, not what the ledger did.
-      enum: ['issue', 'transfer', 'hold', 'release', 'redeem', 'move', 'swap']
+      # leg - `numberOfReceipts` decides who submits, not what the ledger did. `authorize` and
+      # `revertAuthorize` set and remove an allowance: they move no balance and carry no proof.
+      enum: ['issue', 'transfer', 'hold', 'release', 'redeem', 'move', 'swap', 'authorize', 'revertAuthorize']
     ledgerAssetInfo:
       type: 'object'
       required: ['ledgerIdentifier']

@@ -90,6 +90,30 @@ export type SwapLeg = {
   signature?: Signature
 };
 
+/** This org's role in a swap, set by the policy target. The router sends it only with AUTHORIZE. */
+export type SwapRole = 'executor' | 'observer';
+
+/** One leg of the swap that an AUTHORIZE backs, as the router sends it in `relatedInstruction`. */
+export type RelatedSwapLeg = {
+  /** Source-side binding of the asset. */
+  asset: Asset
+  /** Destination-side binding of the asset. Each side binds the same on-chain token as its own resource. */
+  destinationAsset: Asset
+  /** `account` is set when the plan names a network account for the leg. */
+  source: Source
+  destination: Destination
+  amount: string
+};
+
+/** The swap that an AUTHORIZE backs. `swapOperationId` names the allowance in a later revert. */
+export type RelatedSwap = {
+  swapOperationId: string
+  asset: RelatedSwapLeg
+  settlement: RelatedSwapLeg
+  /** Absolute epoch seconds, identical on both legs. */
+  deadline: number
+};
+
 export type ErrorDetails = {
   code: number;
   message: string;
@@ -274,7 +298,26 @@ export type MoveInstruction = {
   amount: string;
 };
 
-export type ExecutionPlanOperation = HoldInstruction | ReleaseInstruction | IssueInstruction | TransferInstruction | AwaitInstruction | RevertHoldInstruction | RedemptionInstruction | SwapInstruction | MoveInstruction;
+/** Grants an allowance from `source` that backs one leg of the related swap. */
+export type AuthorizeInstruction = {
+  type: 'authorize';
+  asset: Asset;
+  source: FinIdAccount;
+  destination?: FinIdAccount;
+  amount: string;
+  /** Absolute epoch seconds, equal to the deadline of the related swap. */
+  expiry?: number;
+  relatedInstruction: SwapInstruction;
+  relatedInstructionSequence: number;
+};
+
+export type RevertAuthorizeInstruction = {
+  type: 'revertAuthorize';
+  source?: FinIdAccount;
+  authorizeInstructionSequence: number;
+};
+
+export type ExecutionPlanOperation = HoldInstruction | ReleaseInstruction | IssueInstruction | TransferInstruction | AwaitInstruction | RevertHoldInstruction | RedemptionInstruction | SwapInstruction | MoveInstruction | AuthorizeInstruction | RevertAuthorizeInstruction;
 
 export type ExecutionInstruction = {
   sequence: number;
@@ -738,7 +781,7 @@ export type TradeDetails = {
   executionContext: ExecutionContext | undefined
 };
 
-export type OperationType = 'transfer' | 'redeem' | 'hold' | 'release' | 'issue' | 'swap' | 'move';
+export type OperationType = 'transfer' | 'redeem' | 'hold' | 'release' | 'issue' | 'swap' | 'move' | 'authorize' | 'revertAuthorize';
 
 export type Receipt = {
   id: string,
