@@ -1,4 +1,5 @@
 import {
+  AuthorizeRelatedInstruction,
   FinIdAccount,
   Asset,
   ExecutionInstruction,
@@ -41,6 +42,24 @@ const swapInstructionLegFromAPI = (leg: OpComponents['schemas']['swapInstruction
     destination: finIdAccountFromAPI(destination),
     amount,
   };
+};
+
+const authorizeRelatedInstructionFromAPI = (
+  related: OpComponents['schemas']['authorizeRelatedInstruction'],
+): AuthorizeRelatedInstruction => {
+  switch (related.type) {
+    case 'swap':
+      return {
+        type: 'swap',
+        asset: swapInstructionLegFromAPI(related.asset),
+        settlement: swapInstructionLegFromAPI(related.settlement),
+        deadline: related.deadline,
+      };
+    default:
+      // A router newer than this adapter's client can send a variant absent from the union.
+      throw new ValidationError(
+        `Unsupported authorize related instruction type: ${(related as { type: string }).type}`);
+  }
 };
 
 const legFromSourceDestinationExecuteAsset = (order: OpComponents['schemas']['sourceDestinationExecuteAsset']): Leg => {
@@ -273,12 +292,7 @@ const epOperationFromAPI = (instruction: OpComponents['schemas']['executionPlanO
         destination: finIdAccountOptFromAPI(destination),
         amount,
         expiry,
-        relatedInstruction: {
-          type: 'swap',
-          asset: swapInstructionLegFromAPI(relatedInstruction.asset),
-          settlement: swapInstructionLegFromAPI(relatedInstruction.settlement),
-          deadline: relatedInstruction.deadline,
-        },
+        relatedInstruction: authorizeRelatedInstructionFromAPI(relatedInstruction),
         relatedInstructionSequence,
       };
     }

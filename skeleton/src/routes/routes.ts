@@ -13,7 +13,6 @@ import {
   PlanApprovalService,
   Source,
   TokenService,
-  ValidationError,
   withMoveDestinationAsset,
 } from '../models';
 import { NotSupportedNetworkAccountService } from '../services/accounts';
@@ -33,7 +32,7 @@ import {
   executionContextOptFromAPI,
   operationStatusToAPI, planApprovalOperationToAPI, planProposalFromAPI,
   receiptOperationToAPI,
-  relatedSwapFromAPI,
+  relatedInstructionFromAPI,
   signatureFromAPI,
   signatureOptFromAPI,
   sourceFromAPI,
@@ -324,9 +323,7 @@ export const register = (app: Application,
       }
       const ik = req.headers['idempotency-key'] as string | undefined ?? '';
       const { nonce, operationId, source, destination, quantity, expiry, signature, executionContext, relatedInstruction } = req.body;
-      if (relatedInstruction?.type !== 'swap') {
-        throw new ValidationError(`Unsupported related instruction: ${(relatedInstruction as { type?: string } | undefined)?.type}`);
-      }
+      const related = relatedInstructionFromAPI(relatedInstruction);
       const src = sourceFromAPI(source);
       const dst = destinationOptFromAPI(destination);
       const ast = assetFromAPI(source.asset);
@@ -334,7 +331,7 @@ export const register = (app: Application,
       const exCtx = executionContextOptFromAPI(executionContext);
 
       const rsp = await escrowService.authorize(ik, nonce, src, dst, ast, quantity, sgn, operationId, expiry,
-        relatedSwapFromAPI(relatedInstruction), exCtx);
+        related, exCtx);
       res.json(receiptOperationToAPI(rsp));
     });
 
@@ -366,7 +363,8 @@ export const register = (app: Application,
       const ast = assetFromAPI(source.asset);
       const exCtx = executionContextOptFromAPI(executionContext);
 
-      // An omitted rollbackType reverts a hold, as before. For 'authorize', operationId is the swapOperationId.
+      // An omitted rollbackType reverts a hold, as before. For 'authorize', operationId is the operation id of
+      // the instruction the allowance backs (for a swap, its swapOperationId).
       if (rollbackType === 'authorize') {
         if (!escrowService.revertAuthorize) {
           throw new NotSupportedError('Revert of an authorization is not supported by this adapter');

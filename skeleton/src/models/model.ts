@@ -105,14 +105,21 @@ export type RelatedSwapLeg = {
   amount: string
 };
 
-/** The swap that an AUTHORIZE backs. `swapOperationId` names the allowance in a later revert. */
-export type RelatedSwap = {
+/** The swap variant of `RelatedInstruction`. `swapOperationId` names the allowance in a later revert. */
+export type RelatedSwapInstruction = {
+  type: 'swap'
   swapOperationId: string
   asset: RelatedSwapLeg
   settlement: RelatedSwapLeg
   /** Absolute epoch seconds, identical on both legs. */
   deadline: number
 };
+
+/**
+ * The instruction an AUTHORIZE backs, as the router sends it in `relatedInstruction`.
+ * Swap is the only variant today. More can come, so match on `type`.
+ */
+export type RelatedInstruction = RelatedSwapInstruction;
 
 export type ErrorDetails = {
   code: number;
@@ -298,16 +305,19 @@ export type MoveInstruction = {
   amount: string;
 };
 
-/** Grants an allowance from `source` that backs one leg of the related swap. */
+/** The instruction an AUTHORIZE of a plan backs. Swap is the only variant today, so match on `type`. */
+export type AuthorizeRelatedInstruction = SwapInstruction;
+
+/** Grants an allowance from `source` that backs the related instruction. */
 export type AuthorizeInstruction = {
   type: 'authorize';
   asset: Asset;
   source: FinIdAccount;
   destination?: FinIdAccount;
   amount: string;
-  /** Absolute epoch seconds, equal to the deadline of the related swap. */
+  /** Absolute epoch seconds, equal to the deadline of the related instruction. */
   expiry?: number;
-  relatedInstruction: SwapInstruction;
+  relatedInstruction: AuthorizeRelatedInstruction;
   relatedInstructionSequence: number;
 };
 

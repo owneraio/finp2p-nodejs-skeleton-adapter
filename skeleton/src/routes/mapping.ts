@@ -14,7 +14,7 @@ import {
   AssetCreationResult, OperationMetadata, ValidationError, PlanProposal,
   NetworkAccount, NetworkAccountRecord, BindInfo, AccountOperation,
   AccountInvalidShapeError,
-  SwapLeg, SwapOperation, RelatedSwap, RelatedSwapLeg,
+  SwapLeg, SwapOperation, RelatedInstruction, RelatedSwapLeg,
 } from '../models';
 import { components } from './model-gen';
 import { LedgerAPI } from './index';
@@ -591,14 +591,23 @@ const relatedSwapLegFromAPI = (leg: components['schemas']['swapInstructionLeg'])
   };
 };
 
-export const relatedSwapFromAPI = (related: components['schemas']['relatedSwapInstruction']): RelatedSwap => {
-  const { swapOperationId, asset, settlement, deadline } = related;
-  return {
-    swapOperationId,
-    asset: relatedSwapLegFromAPI(asset),
-    settlement: relatedSwapLegFromAPI(settlement),
-    deadline,
-  };
+export const relatedInstructionFromAPI = (related: components['schemas']['relatedInstruction']): RelatedInstruction => {
+  switch (related?.type) {
+    case 'swap': {
+      const { swapOperationId, asset, settlement, deadline } = related;
+      return {
+        type: 'swap',
+        swapOperationId,
+        asset: relatedSwapLegFromAPI(asset),
+        settlement: relatedSwapLegFromAPI(settlement),
+        deadline,
+      };
+    }
+    default:
+      // A router newer than this adapter's skeleton can send a variant absent from the union.
+      throw new ValidationError(
+        `Unsupported related instruction type: ${(related as { type?: string } | undefined)?.type}`);
+  }
 };
 
 export const swapOperationToAPI = (op: SwapOperation): components['schemas']['swapReceiptOperation'] => {

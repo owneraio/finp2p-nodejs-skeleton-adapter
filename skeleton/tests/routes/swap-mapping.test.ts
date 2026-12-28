@@ -1,6 +1,6 @@
-import { receiptToAPI, relatedSwapFromAPI, swapLegFromAPI } from '../../src/routes/mapping';
+import { receiptToAPI, relatedInstructionFromAPI, swapLegFromAPI } from '../../src/routes/mapping';
 import { components } from '../../src/routes/model-gen';
-import { ExecutionContext, Receipt } from '../../src/models';
+import { ExecutionContext, Receipt, ValidationError } from '../../src/models';
 
 const finId = (n: string) => n.padEnd(66, '0');
 const ledgerIdentifier = {
@@ -74,7 +74,7 @@ describe('receiptToAPI counterparty side', () => {
   });
 });
 
-describe('relatedSwapFromAPI', () => {
+describe('relatedInstructionFromAPI', () => {
   const legAccount = (fid: string, org: string, assetId: string): components['schemas']['ledgerAccountAsset'] => ({
     finp2pAccount: {
       account: { type: 'finId', finId: fid, orgId: org, custodian: { orgId: org } },
@@ -98,8 +98,9 @@ describe('relatedSwapFromAPI', () => {
     deadline: 1771200000,
   };
 
-  test('keeps both asset bindings of each leg, the amount and the deadline', () => {
-    const swap = relatedSwapFromAPI(related);
+  test('keeps the type, both asset bindings of each leg, the amount and the deadline', () => {
+    const swap = relatedInstructionFromAPI(related);
+    expect(swap.type).toBe('swap');
     expect(swap.swapOperationId).toBe('swap-op-1');
     expect(swap.deadline).toBe(1771200000);
     expect(swap.asset.asset.assetId).toBe(OWN_ASSET);
@@ -111,9 +112,12 @@ describe('relatedSwapFromAPI', () => {
   });
 
   test('maps a leg network account to the account, and a none account to no account', () => {
-    const swap = relatedSwapFromAPI(related);
+    const swap = relatedInstructionFromAPI(related);
     expect(swap.asset.source).toEqual({ finId: finId('01'), account: { type: 'walletAccount', address: '0xaaa' } });
     expect(swap.asset.destination).toEqual({ finId: finId('02') });
     expect(swap.settlement.source).toEqual({ finId: finId('02') });
+  });
+  test('refuses a related instruction type it does not know', () => {
+    expect(() => relatedInstructionFromAPI({ type: 'transfer' } as any)).toThrow(ValidationError);
   });
 });

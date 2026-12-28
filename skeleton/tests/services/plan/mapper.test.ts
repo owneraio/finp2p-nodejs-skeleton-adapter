@@ -156,6 +156,17 @@ describe("plan mapper instructions", () => {
     });
   });
 
+  test("rejects an authorize whose related instruction type is unknown", () => {
+    expect(() => executionFromAPI(planWithInstruction({
+      type: "authorize",
+      source: ledgerAccount(sourceAssetId),
+      amount: "5",
+      signature: { signature: "0xsig", template: { type: "hashList", hashGroups: [], hash: "" }, hashFunc: "sha3-256" },
+      relatedInstruction: { type: "transfer" },
+      relatedInstructionSequence: 3,
+    }))).toThrow(ValidationError);
+  });
+
   test("maps a revertAuthorize instruction", () => {
     const plan = executionFromAPI(planWithInstruction({
       type: "revertAuthorize",

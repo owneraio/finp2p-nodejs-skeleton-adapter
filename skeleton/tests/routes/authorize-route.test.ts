@@ -14,7 +14,7 @@ import {
   PlanApprovalService,
   Receipt,
   ReceiptOperation,
-  RelatedSwap,
+  RelatedInstruction,
   Signature,
   Source,
   SwapOperation,
@@ -102,7 +102,7 @@ const receipt = (operationType: Receipt['operationType'], source: Source, asset:
 type AuthorizeCall = {
   idempotencyKey: string; nonce: string; source: Source; destination: Destination | undefined; asset: Asset;
   quantity: string; signature: Signature; operationId: string; expiry: number | undefined;
-  relatedSwap: RelatedSwap; exCtx: ExecutionContext | undefined;
+  relatedInstruction: RelatedInstruction; exCtx: ExecutionContext | undefined;
 };
 
 /** An EscrowService with the 2 optional methods. It records each call with all its arguments. */
@@ -129,9 +129,9 @@ class AuthorizingEscrowService {
 
   async authorize(idempotencyKey: string, nonce: string, source: Source, destination: Destination | undefined, asset: Asset,
     quantity: string, sgn: Signature, operationId: string, expiry: number | undefined,
-    relatedSwap: RelatedSwap, exCtx: ExecutionContext | undefined): Promise<ReceiptOperation> {
+    relatedInstruction: RelatedInstruction, exCtx: ExecutionContext | undefined): Promise<ReceiptOperation> {
     this.authorizeCalls.push({
-      idempotencyKey, nonce, source, destination, asset, quantity, signature: sgn, operationId, expiry, relatedSwap, exCtx,
+      idempotencyKey, nonce, source, destination, asset, quantity, signature: sgn, operationId, expiry, relatedInstruction, exCtx,
     });
     return { operation: 'receipt', type: 'success', receipt: receipt('authorize', source, asset, quantity, exCtx) };
   }
@@ -218,7 +218,8 @@ describe('AUTHORIZE routes', () => {
     expect(call.expiry).toBe(DEADLINE);
     expect(call.signature.signature).toBe('0xsig');
     expect(call.exCtx).toEqual(expect.objectContaining({ planId: 'plan-1', sequence: 2 }));
-    expect(call.relatedSwap).toEqual({
+    expect(call.relatedInstruction).toEqual({
+      type: 'swap',
       swapOperationId: 'swap-op-1',
       asset: {
         asset: { assetId: SELLER_ASSET, assetType: 'finp2p', ledgerIdentifier },
@@ -258,12 +259,14 @@ describe('AUTHORIZE routes', () => {
     expect(res.status).toBe(501);
   });
 
-  test('authorize answers 400 for a related instruction that is not a swap', async () => {
+  test.each([
+    ['a related instruction type the skeleton does not know', { type: 'transfer' }],
+    ['no related instruction', undefined],
+  ])('authorize answers 400 for %s', async (_name, related) => {
     const escrow = new AuthorizingEscrowService();
     await mount(escrow);
 
-    const res = await post('/api/assets/authorize',
-      { ...authorizeBody, relatedInstruction: { type: 'transfer' } }, 'idem-4');
+    const res = await post('/api/assets/authorize', { ...authorizeBody, relatedInstruction: related }, 'idem-4');
 
     expect(res.status).toBe(400);
     expect(escrow.authorizeCalls).toHaveLength(0);
@@ -285,7 +288,7 @@ describe('AUTHORIZE routes', () => {
     expect(res.data.response.operationType).toBe('release');
   });
 
-  test("rollback with rollbackType 'authorize' calls revertAuthorize with the swapOperationId", async () => {
+  test("rollback with rollbackType 'authorize' calls revertAuthorize with the operationId of the related instruction", async () => {
     const escrow = new AuthorizingEscrowService();
     await mount(escrow);
 
@@ -294,13 +297,13 @@ describe('AUTHORIZE routes', () => {
     expect(res.status).toBe(200);
     expect(escrow.rollbackCalls).toHaveLength(0);
     expect(escrow.revertCalls).toHaveLength(1);
-    const [ik, source, asset, quantity, swapOperationId, exCtx] = escrow.revertCalls[0];
+    const [ik, source, asset, quantity, operationId, exCtx] = escrow.revertCalls[0];
     expect(escrow.revertCalls[0]).toHaveLength(6);
     expect(ik).toBe('idem-6');
     expect(source).toEqual({ finId: SELLER });
     expect(asset.assetId).toBe(SELLER_ASSET);
     expect(quantity).toBe('0');
-    expect(swapOperationId).toBe('swap-op-1');
+    expect(operationId).toBe('swap-op-1');
     expect(exCtx).toEqual(expect.objectContaining({ planId: 'plan-1', sequence: 5 }));
     expect(res.data.response.operationType).toBe('revertAuthorize');
   });
@@ -379,7 +382,7 @@ describe('AUTHORIZE through the workflow proxy', () => {
 
     const authorized = await proxied.authorize!('idem-10', '0xnonce', { finId: SELLER }, undefined, ledgerAsset,
       '10', signature as unknown as Signature, 'auth-op-1', DEADLINE,
-      { swapOperationId: 'swap-op-1', asset: {} as any, settlement: {} as any, deadline: DEADLINE }, undefined);
+      { type: 'swap', swapOperationId: 'swap-op-1', asset: {} as any, settlement: {} as any, deadline: DEADLINE }, undefined);
     const reverted = await proxied.revertAuthorize!('idem-11', { finId: SELLER }, ledgerAsset, '0', 'swap-op-1', undefined);
 
     expect(authorized).toEqual(expect.objectContaining({ operation: 'receipt', type: 'pending' }));
