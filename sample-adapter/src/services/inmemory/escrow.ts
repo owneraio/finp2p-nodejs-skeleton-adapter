@@ -4,7 +4,8 @@ import {
   Destination, EscrowService,
   ExecutionContext,
   ReceiptOperation,
-  RelatedSwap,
+  RelatedInstruction,
+  RelatedSwapInstruction,
   Signature,
   Source,
   successfulReceiptOperation,
@@ -98,13 +99,25 @@ export class EscrowServiceImpl extends CommonServiceImpl implements EscrowServic
   }
 
   /**
-   * AUTHORIZE: reserve the own leg of `relatedSwap`, a hold that a role swap spends later.
+   * AUTHORIZE: reserve what `relatedInstruction` takes from `source`. Swap is the only variant today.
    * The receipt has no destination and no proof. A replay answers the same receipt.
    */
   public async authorize(idempotencyKey: string, nonce: string, source: Source, destination: Destination | undefined, asset: Asset,
     quantity: string, signature: Signature, operationId: string, expiry: number | undefined,
-    relatedSwap: RelatedSwap, exCtx: ExecutionContext | undefined,
+    relatedInstruction: RelatedInstruction, exCtx: ExecutionContext | undefined,
   ): Promise<ReceiptOperation> {
+    switch (relatedInstruction.type) {
+      case 'swap':
+        return this.authorizeSwap(source, asset, quantity, operationId, relatedInstruction, exCtx);
+      default:
+        throw new BusinessError(1, `authorize for a ${(relatedInstruction as { type: string }).type} is not supported`);
+    }
+  }
+
+  /** The own leg of the swap, a hold that a role swap spends later. */
+  private authorizeSwap(source: Source, asset: Asset, quantity: string, operationId: string,
+    relatedSwap: RelatedSwapInstruction, exCtx: ExecutionContext | undefined,
+  ): ReceiptOperation {
     const { swapOperationId } = relatedSwap;
     logger.info('Authorize operation', { source, asset, quantity, operationId, swapOperationId, executionContext: exCtx });
 
@@ -133,30 +146,31 @@ export class EscrowServiceImpl extends CommonServiceImpl implements EscrowServic
   }
 
   /**
-   * REVERT_AUTHORIZE: give the reserve of `swapOperationId` back to `source`. Quantity '0' means the whole reserve.
-   * A second revert answers the same receipt. After the swap spent the reserve the revert is refused.
+   * REVERT_AUTHORIZE: give the reserve for `operationId`, the operation id of the related instruction (for a
+   * swap, its `swapOperationId`), back to `source`. Quantity '0' means the whole reserve.
+   * A second revert answers the same receipt. After the related instruction spent the reserve the revert is refused.
    */
-  public async revertAuthorize(idempotencyKey: string, source: Source, asset: Asset, quantity: string, swapOperationId: string,
+  public async revertAuthorize(idempotencyKey: string, source: Source, asset: Asset, quantity: string, operationId: string,
     exCtx: ExecutionContext | undefined,
   ): Promise<ReceiptOperation> {
-    logger.info('Revert authorize operation', { source, asset, quantity, swapOperationId, executionContext: exCtx });
+    logger.info('Revert authorize operation', { source, asset, quantity, operationId, executionContext: exCtx });
 
-    const authorization = this.storage.getAuthorization(swapOperationId, source.finId, asset.assetId);
+    const authorization = this.storage.getAuthorization(operationId, source.finId, asset.assetId);
     if (authorization === undefined) {
-      throw new BusinessError(1, `swap ${swapOperationId} has no Authorize from ${source.finId}`);
+      throw new BusinessError(1, `operation ${operationId} has no Authorize from ${source.finId}`);
     }
     if (!sameQuantity(quantity, '0') && !sameQuantity(quantity, authorization.quantity)) {
-      throw new BusinessError(1, `swap ${swapOperationId}: revert quantity ${quantity} is not the authorized ${authorization.quantity}`);
+      throw new BusinessError(1, `operation ${operationId}: revert quantity ${quantity} is not the authorized ${authorization.quantity}`);
     }
     if (authorization.state === 'executed') {
-      throw new BusinessError(1, `swap ${swapOperationId} is already executed`);
+      throw new BusinessError(1, `operation ${operationId} is already executed`);
     }
     if (authorization.state === 'reverted') {
       return successfulReceiptOperation(this.storage.getTransaction(authorization.unlockTx!)!.toReceipt());
     }
 
     this.storage.credit(authorization.finId, authorization.quantity, authorization.assetId);
-    const tx = new Transaction(authorization.quantity, asset, source, undefined, exCtx, 'revertAuthorize', swapOperationId);
+    const tx = new Transaction(authorization.quantity, asset, source, undefined, exCtx, 'revertAuthorize', operationId);
     this.storage.registerTransaction(tx);
     authorization.state = 'reverted';
     authorization.unlockTx = tx.id;

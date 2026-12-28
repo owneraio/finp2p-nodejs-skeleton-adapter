@@ -2,7 +2,7 @@
  * @jest-environment node
  */
 import {
-  Asset, BusinessError, ReceiptOperation, RelatedSwap, Signature, SwapLeg, SwapOperation,
+  Asset, BusinessError, ReceiptOperation, RelatedInstruction, RelatedSwapInstruction, Signature, SwapLeg, SwapOperation,
 } from '@owneraio/finp2p-nodejs-skeleton-adapter';
 import { EscrowServiceImpl, Storage, TokenServiceImpl } from '../src/services/inmemory';
 
@@ -39,7 +39,8 @@ const newLedger = async (): Promise<Ledger> => {
 const balance = (finId: string, asset: Asset) => ledger.storage.getBalance(finId, asset.assetId);
 
 /** The seller gives 10 security for 100 cash of the buyer. */
-const relatedSwap = (deadline = Math.floor(Date.now() / 1000) + 3600): RelatedSwap => ({
+const relatedSwap = (deadline = Math.floor(Date.now() / 1000) + 3600): RelatedSwapInstruction => ({
+  type: 'swap',
   swapOperationId: `swap-${++swapSeq}`,
   asset: {
     asset: ledger.security, destinationAsset: ledger.security, source: { finId: SELLER }, destination: { finId: BUYER }, amount: '10',
@@ -50,15 +51,15 @@ const relatedSwap = (deadline = Math.floor(Date.now() / 1000) + 3600): RelatedSw
   deadline,
 });
 
-const authorizeAsset = (rs: RelatedSwap, operationId = `auth-asset-${rs.swapOperationId}`) =>
+const authorizeAsset = (rs: RelatedSwapInstruction, operationId = `auth-asset-${rs.swapOperationId}`) =>
   ledger.escrow.authorize(`ik-${operationId}`, 'nonce', { finId: SELLER }, { finId: BUYER }, ledger.security, '10', signature,
     operationId, rs.deadline, rs, exCtx);
 
-const authorizeSettlement = (rs: RelatedSwap) =>
+const authorizeSettlement = (rs: RelatedSwapInstruction) =>
   ledger.escrow.authorize(`ik-auth-settlement-${rs.swapOperationId}`, 'nonce', { finId: BUYER }, { finId: SELLER }, ledger.cash, '100',
     signature, `auth-settlement-${rs.swapOperationId}`, rs.deadline, rs, exCtx);
 
-const revertAsset = (rs: RelatedSwap, quantity = '0') =>
+const revertAsset = (rs: RelatedSwapInstruction, quantity = '0') =>
   ledger.escrow.revertAuthorize(`ik-revert-${rs.swapOperationId}`, { finId: SELLER }, ledger.security, quantity, rs.swapOperationId, exCtx);
 
 const swapLegs = (): [SwapLeg, SwapLeg] => [
@@ -66,7 +67,7 @@ const swapLegs = (): [SwapLeg, SwapLeg] => [
   { asset: ledger.cash, source: { finId: BUYER }, destination: { finId: SELLER }, quantity: '100', signature },
 ];
 
-const swap = (rs: RelatedSwap, numberOfReceipts: number, role?: 'executor' | 'observer', deadline = rs.deadline) => {
+const swap = (rs: RelatedSwapInstruction, numberOfReceipts: number, role?: 'executor' | 'observer', deadline = rs.deadline) => {
   const [asset, settlement] = swapLegs();
   const args = [`ik-swap-${rs.swapOperationId}`, 'nonce', rs.swapOperationId, asset, settlement, numberOfReceipts, deadline, exCtx] as const;
   return role ? ledger.tokens.swap(...args, role) : ledger.tokens.swap(...args);
@@ -134,6 +135,14 @@ describe('authorize', () => {
     await expect(authorizeAsset(rs)).rejects.toThrow(BusinessError);
     expect(balance(SELLER, ledger.security)).toBe('5');
     expect(ledger.storage.getAuthorization(rs.swapOperationId, SELLER, SECURITY)).toBeUndefined();
+  });
+
+  test('refuses a related instruction type it does not handle and reserves nothing', async () => {
+    const related = { type: 'transfer' } as unknown as RelatedInstruction;
+
+    await expect(ledger.escrow.authorize('ik', 'nonce', { finId: SELLER }, undefined, ledger.security, '10', signature,
+      'auth-u', undefined, related, exCtx)).rejects.toThrow('authorize for a transfer is not supported');
+    expect(balance(SELLER, ledger.security)).toBe('100');
   });
 
   test('a replay answers the same receipt and reserves once', async () => {
@@ -217,7 +226,7 @@ describe('revertAuthorize', () => {
   test('refuses when there is no Authorize', async () => {
     const rs = relatedSwap();
 
-    await expect(revertAsset(rs)).rejects.toThrow(`swap ${rs.swapOperationId} has no Authorize from ${SELLER}`);
+    await expect(revertAsset(rs)).rejects.toThrow(`operation ${rs.swapOperationId} has no Authorize from ${SELLER}`);
     expect(balance(SELLER, ledger.security)).toBe('100');
   });
 
@@ -226,7 +235,7 @@ describe('revertAuthorize', () => {
     await authorizeAsset(rs);
     receiptsOf(await swap(rs, 1, 'executor'));
 
-    await expect(revertAsset(rs)).rejects.toThrow(`swap ${rs.swapOperationId} is already executed`);
+    await expect(revertAsset(rs)).rejects.toThrow(`operation ${rs.swapOperationId} is already executed`);
     expect(balance(SELLER, ledger.security)).toBe('90');
     expect(balance(BUYER, ledger.security)).toBe('10');
   });

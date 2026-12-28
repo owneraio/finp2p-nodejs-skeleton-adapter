@@ -45,12 +45,12 @@ export class Storage {
     delete this.holdOperations[operationId];
   }
 
-  saveAuthorization(swapOperationId: string, authorization: Authorization) {
-    this.authorizations[`${swapOperationId}/${authorization.finId}/${authorization.assetId}`] = authorization;
+  saveAuthorization(relatedOperationId: string, authorization: Authorization) {
+    this.authorizations[`${relatedOperationId}/${authorization.finId}/${authorization.assetId}`] = authorization;
   }
 
-  getAuthorization(swapOperationId: string, finId: string, assetId: string): Authorization | undefined {
-    return this.authorizations[`${swapOperationId}/${finId}/${assetId}`];
+  getAuthorization(relatedOperationId: string, finId: string, assetId: string): Authorization | undefined {
+    return this.authorizations[`${relatedOperationId}/${finId}/${assetId}`];
   }
 
   getBalance(finId: string, assetId: string): string {
