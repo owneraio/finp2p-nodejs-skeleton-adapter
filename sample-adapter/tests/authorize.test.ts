@@ -138,7 +138,7 @@ describe('authorize', () => {
   });
 
   test('refuses a related instruction type it does not handle and reserves nothing', async () => {
-    const related = { type: 'transfer' } as unknown as RelatedInstruction;
+    const related: RelatedInstruction = { type: 'unknown', receivedType: 'transfer' };
 
     await expect(ledger.escrow.authorize('ik', 'nonce', { finId: SELLER }, undefined, ledger.security, '10', signature,
       'auth-u', undefined, related, exCtx)).rejects.toThrow('authorize for a transfer is not supported');

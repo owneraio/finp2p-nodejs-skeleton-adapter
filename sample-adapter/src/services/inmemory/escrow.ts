@@ -109,8 +109,8 @@ export class EscrowServiceImpl extends CommonServiceImpl implements EscrowServic
     switch (relatedInstruction.type) {
       case 'swap':
         return this.authorizeSwap(source, asset, quantity, operationId, relatedInstruction, exCtx);
-      default:
-        throw new BusinessError(1, `authorize for a ${(relatedInstruction as { type: string }).type} is not supported`);
+      case 'unknown':
+        throw new BusinessError(1, `authorize for a ${relatedInstruction.receivedType} is not supported`);
     }
   }
 
