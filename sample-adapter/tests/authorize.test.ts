@@ -2,7 +2,7 @@
  * @jest-environment node
  */
 import {
-  Asset, BusinessError, ReceiptOperation, RelatedInstruction, RelatedSwapInstruction, Signature, SwapLeg, SwapOperation,
+  Asset, BusinessError, ReceiptOperation, RelatedSwapInstruction, Signature, SwapLeg, SwapOperation,
 } from '@owneraio/finp2p-nodejs-skeleton-adapter';
 import { EscrowServiceImpl, Storage, TokenServiceImpl } from '../src/services/inmemory';
 
@@ -135,14 +135,6 @@ describe('authorize', () => {
     await expect(authorizeAsset(rs)).rejects.toThrow(BusinessError);
     expect(balance(SELLER, ledger.security)).toBe('5');
     expect(ledger.storage.getAuthorization(rs.swapOperationId, SELLER, SECURITY)).toBeUndefined();
-  });
-
-  test('refuses a related instruction type it does not handle and reserves nothing', async () => {
-    const related: RelatedInstruction = { type: 'unknown', receivedType: 'transfer' };
-
-    await expect(ledger.escrow.authorize('ik', 'nonce', { finId: SELLER }, undefined, ledger.security, '10', signature,
-      'auth-u', undefined, related, exCtx)).rejects.toThrow('authorize for a transfer is not supported');
-    expect(balance(SELLER, ledger.security)).toBe('100');
   });
 
   test('a replay answers the same receipt and reserves once', async () => {

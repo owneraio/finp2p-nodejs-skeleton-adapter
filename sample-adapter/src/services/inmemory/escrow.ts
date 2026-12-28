@@ -106,11 +106,11 @@ export class EscrowServiceImpl extends CommonServiceImpl implements EscrowServic
     quantity: string, signature: Signature, operationId: string, expiry: number | undefined,
     relatedInstruction: RelatedInstruction, exCtx: ExecutionContext | undefined,
   ): Promise<ReceiptOperation> {
+    // No default: the skeleton answers 400 for a type it does not know, and a new variant in the
+    // union fails this build until it gets its own case.
     switch (relatedInstruction.type) {
       case 'swap':
         return this.authorizeSwap(source, asset, quantity, operationId, relatedInstruction, exCtx);
-      case 'unknown':
-        throw new BusinessError(1, `authorize for a ${relatedInstruction.receivedType} is not supported`);
     }
   }
 
