@@ -98,8 +98,14 @@ describe('relatedInstructionFromAPI', () => {
     deadline: 1771200000,
   };
 
+  const relatedSwap = () => {
+    const mapped = relatedInstructionFromAPI(related);
+    if (mapped.type !== 'swap') throw new Error(`expected a swap, got ${mapped.type}`);
+    return mapped;
+  };
+
   test('keeps the type, both asset bindings of each leg, the amount and the deadline', () => {
-    const swap = relatedInstructionFromAPI(related);
+    const swap = relatedSwap();
     expect(swap.type).toBe('swap');
     expect(swap.swapOperationId).toBe('swap-op-1');
     expect(swap.deadline).toBe(1771200000);
@@ -112,12 +118,16 @@ describe('relatedInstructionFromAPI', () => {
   });
 
   test('maps a leg network account to the account, and a none account to no account', () => {
-    const swap = relatedInstructionFromAPI(related);
+    const swap = relatedSwap();
     expect(swap.asset.source).toEqual({ finId: finId('01'), account: { type: 'walletAccount', address: '0xaaa' } });
     expect(swap.asset.destination).toEqual({ finId: finId('02') });
     expect(swap.settlement.source).toEqual({ finId: finId('02') });
   });
-  test('refuses a related instruction type it does not know', () => {
-    expect(() => relatedInstructionFromAPI({ type: 'transfer' } as any)).toThrow(ValidationError);
+  test('maps a type it does not know to unknown, with the type it received', () => {
+    expect(relatedInstructionFromAPI({ type: 'transfer' } as any)).toEqual({ type: 'unknown', receivedType: 'transfer' });
+  });
+
+  test('refuses no related instruction', () => {
+    expect(() => relatedInstructionFromAPI(undefined as any)).toThrow(ValidationError);
   });
 });

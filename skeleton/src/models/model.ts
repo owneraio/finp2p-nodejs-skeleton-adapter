@@ -116,10 +116,21 @@ export type RelatedSwapInstruction = {
 };
 
 /**
- * The instruction an AUTHORIZE backs, as the router sends it in `relatedInstruction`.
- * Swap is the only variant today. More can come, so match on `type`.
+ * A related instruction of a type this skeleton does not know, for example from a newer router.
+ * It keeps `RelatedInstruction` open: a `switch` on `type` that returns a value does not compile
+ * until it handles this case, usually by refusing the request.
  */
-export type RelatedInstruction = RelatedSwapInstruction;
+export type UnknownRelatedInstruction = {
+  type: 'unknown'
+  /** The `type` the router sent. */
+  receivedType: string
+};
+
+/**
+ * The instruction an AUTHORIZE backs, as the router sends it in `relatedInstruction`.
+ * Swap is the only variant today. More can come, so match on `type` and handle `'unknown'`.
+ */
+export type RelatedInstruction = RelatedSwapInstruction | UnknownRelatedInstruction;
 
 export type ErrorDetails = {
   code: number;
