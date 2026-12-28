@@ -2056,6 +2056,8 @@ components:
         - $ref: '#/components/schemas/redemptionInstruction'
         - $ref: '#/components/schemas/swapInstruction'
         - $ref: '#/components/schemas/moveInstruction'
+        - $ref: '#/components/schemas/authorizeInstruction'
+        - $ref: '#/components/schemas/revertAuthorizeInstruction'
       discriminator:
         propertyName: type
         mapping:
@@ -2067,6 +2069,8 @@ components:
           redeem: '#/components/schemas/redemptionInstruction'
           swap: '#/components/schemas/swapInstruction'
           move: '#/components/schemas/moveInstruction'
+          authorize: '#/components/schemas/authorizeInstruction'
+          revertAuthorize: '#/components/schemas/revertAuthorizeInstruction'
     field:
       type: object
       description: 'describing a field in the hash group'
@@ -2359,6 +2363,58 @@ components:
           $ref: '#/components/schemas/ledgerAccountAsset'
         destination:
           $ref: '#/components/schemas/ledgerAccountAsset'
+    authorizeInstruction:
+      type: object
+      description: |
+        Grants an on-chain allowance from the source against the asset, after verifying the
+        source's signed terms. The spender may later pull up to this quantity; funds stay with
+        the owner until the related instruction executes.
+      required: [type, source, amount, signature, relatedInstruction, relatedInstructionSequence]
+      properties:
+        type:
+          type: string
+          enum: ["authorize"]
+        source:
+          $ref: '#/components/schemas/ledgerAccountAsset'
+        destination:
+          $ref: '#/components/schemas/ledgerAccountAsset'
+        amount:
+          type: string
+          pattern: .*\S.*
+          x-autoMinLength: true
+        signature:
+          $ref: '#/components/schemas/signature'
+        expiry:
+          type: integer
+          format: int64
+          description: Absolute epoch seconds after which the authorization is no longer valid. Equals the deadline of the related swap; the router always sends it.
+        relatedInstruction:
+          $ref: '#/components/schemas/authorizeRelatedInstruction'
+        relatedInstructionSequence:
+          type: integer
+          format: uint32
+          description: Plan sequence of the instruction this Authorize backs.
+    authorizeRelatedInstruction:
+      description: The instruction an Authorize backs. Swap is the only variant today.
+      oneOf:
+        - $ref: '#/components/schemas/swapInstruction'
+      discriminator:
+        propertyName: type
+        mapping:
+          swap: '#/components/schemas/swapInstruction'
+    revertAuthorizeInstruction:
+      type: object
+      required: [type, authorizeInstructionSequence]
+      properties:
+        type:
+          type: string
+          enum: ["revertAuthorize"]
+        source:
+          $ref: '#/components/schemas/ledgerAccountAsset'
+        authorizeInstructionSequence:
+          type: integer
+          format: uint32
+          description: Reference to the associated Authorize instruction sequence in the execution plan.
     sellingContractDetails:
       type: object
       required: [type]
