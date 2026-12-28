@@ -592,10 +592,7 @@ const relatedSwapLegFromAPI = (leg: components['schemas']['swapInstructionLeg'])
 };
 
 export const relatedInstructionFromAPI = (related: components['schemas']['relatedInstruction']): RelatedInstruction => {
-  if (!related) {
-    throw new ValidationError('relatedInstruction is required');
-  }
-  switch (related.type) {
+  switch (related?.type) {
     case 'swap': {
       const { swapOperationId, asset, settlement, deadline } = related;
       return {
@@ -607,8 +604,9 @@ export const relatedInstructionFromAPI = (related: components['schemas']['relate
       };
     }
     default:
-      // A router newer than this skeleton can send a variant absent from the union. The adapter decides.
-      return { type: 'unknown', receivedType: String((related as { type?: unknown }).type) };
+      // A router newer than this adapter's skeleton can send a variant absent from the union.
+      throw new ValidationError(
+        `Unsupported related instruction type: ${(related as { type?: string } | undefined)?.type}`);
   }
 };
 

@@ -92,13 +92,11 @@ export interface EscrowService {
 
   /**
    * AUTHORIZE: grant the allowance from `source` that backs `relatedInstruction`.
-   * Match on `relatedInstruction.type`: swap is the only variant today, more can come. A type this
-   * skeleton does not know arrives as `'unknown'`, so the adapter decides how to refuse it.
+   * Match on `relatedInstruction.type`: swap is the only variant today, more can come.
    *
    * ```ts
    * switch (relatedInstruction.type) {
    *   case 'swap': // back the leg whose source is `source`
-   *   case 'unknown': // refuse: relatedInstruction.receivedType is not supported
    * }
    * ```
    *

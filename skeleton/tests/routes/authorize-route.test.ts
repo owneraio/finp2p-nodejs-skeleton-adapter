@@ -259,23 +259,14 @@ describe('AUTHORIZE routes', () => {
     expect(res.status).toBe(501);
   });
 
-  test('authorize passes a related instruction type the skeleton does not know as unknown', async () => {
+  test.each([
+    ['a related instruction type the skeleton does not know', { type: 'transfer' }],
+    ['no related instruction', undefined],
+  ])('authorize answers 400 for %s', async (_name, related) => {
     const escrow = new AuthorizingEscrowService();
     await mount(escrow);
 
-    const res = await post('/api/assets/authorize',
-      { ...authorizeBody, relatedInstruction: { type: 'transfer' } }, 'idem-4');
-
-    expect(res.status).toBe(200);
-    expect(escrow.authorizeCalls).toHaveLength(1);
-    expect(escrow.authorizeCalls[0].relatedInstruction).toEqual({ type: 'unknown', receivedType: 'transfer' });
-  });
-
-  test('authorize answers 400 for no related instruction', async () => {
-    const escrow = new AuthorizingEscrowService();
-    await mount(escrow);
-
-    const res = await post('/api/assets/authorize', { ...authorizeBody, relatedInstruction: undefined }, 'idem-4b');
+    const res = await post('/api/assets/authorize', { ...authorizeBody, relatedInstruction: related }, 'idem-4');
 
     expect(res.status).toBe(400);
     expect(escrow.authorizeCalls).toHaveLength(0);
