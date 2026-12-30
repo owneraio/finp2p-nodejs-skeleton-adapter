@@ -90,6 +90,37 @@ export type SwapLeg = {
   signature?: Signature
 };
 
+/** This org's role in a swap, set by the policy target. The router sends it only with AUTHORIZE. */
+export type SwapRole = 'executor' | 'observer';
+
+/** One leg of the swap that an AUTHORIZE backs, as the router sends it in `relatedInstruction`. */
+export type RelatedSwapLeg = {
+  /** Source-side binding of the asset. */
+  asset: Asset
+  /** Destination-side binding of the asset. Each side binds the same on-chain token as its own resource. */
+  destinationAsset: Asset
+  /** `account` is set when the plan names a network account for the leg. */
+  source: Source
+  destination: Destination
+  amount: string
+};
+
+/** The swap variant of `RelatedInstruction`. `swapOperationId` names the allowance in a later revert. */
+export type RelatedSwapInstruction = {
+  type: 'swap'
+  swapOperationId: string
+  asset: RelatedSwapLeg
+  settlement: RelatedSwapLeg
+  /** Absolute epoch seconds, identical on both legs. */
+  deadline: number
+};
+
+/**
+ * The instruction an AUTHORIZE backs, as the router sends it in `relatedInstruction`.
+ * Swap is the only variant today. More can come, so match on `type`.
+ */
+export type RelatedInstruction = RelatedSwapInstruction;
+
 export type ErrorDetails = {
   code: number;
   message: string;
@@ -274,7 +305,29 @@ export type MoveInstruction = {
   amount: string;
 };
 
-export type ExecutionPlanOperation = HoldInstruction | ReleaseInstruction | IssueInstruction | TransferInstruction | AwaitInstruction | RevertHoldInstruction | RedemptionInstruction | SwapInstruction | MoveInstruction;
+/** The instruction an AUTHORIZE of a plan backs. Swap is the only variant today, so match on `type`. */
+export type AuthorizeRelatedInstruction = SwapInstruction;
+
+/** Grants an allowance from `source` that backs the related instruction. */
+export type AuthorizeInstruction = {
+  type: 'authorize';
+  asset: Asset;
+  source: FinIdAccount;
+  destination?: FinIdAccount;
+  amount: string;
+  /** Absolute epoch seconds, equal to the deadline of the related instruction. */
+  expiry?: number;
+  relatedInstruction: AuthorizeRelatedInstruction;
+  relatedInstructionSequence: number;
+};
+
+export type RevertAuthorizeInstruction = {
+  type: 'revertAuthorize';
+  source?: FinIdAccount;
+  authorizeInstructionSequence: number;
+};
+
+export type ExecutionPlanOperation = HoldInstruction | ReleaseInstruction | IssueInstruction | TransferInstruction | AwaitInstruction | RevertHoldInstruction | RedemptionInstruction | SwapInstruction | MoveInstruction | AuthorizeInstruction | RevertAuthorizeInstruction;
 
 export type ExecutionInstruction = {
   sequence: number;
@@ -738,7 +791,7 @@ export type TradeDetails = {
   executionContext: ExecutionContext | undefined
 };
 
-export type OperationType = 'transfer' | 'redeem' | 'hold' | 'release' | 'issue' | 'swap' | 'move';
+export type OperationType = 'transfer' | 'redeem' | 'hold' | 'release' | 'issue' | 'swap' | 'move' | 'authorize' | 'revertAuthorize';
 
 export type Receipt = {
   id: string,

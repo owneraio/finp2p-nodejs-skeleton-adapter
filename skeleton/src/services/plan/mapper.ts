@@ -1,4 +1,5 @@
 import {
+  AuthorizeRelatedInstruction,
   FinIdAccount,
   Asset,
   ExecutionInstruction,
@@ -41,6 +42,24 @@ const swapInstructionLegFromAPI = (leg: OpComponents['schemas']['swapInstruction
     destination: finIdAccountFromAPI(destination),
     amount,
   };
+};
+
+const authorizeRelatedInstructionFromAPI = (
+  related: OpComponents['schemas']['authorizeRelatedInstruction'],
+): AuthorizeRelatedInstruction => {
+  switch (related.type) {
+    case 'swap':
+      return {
+        type: 'swap',
+        asset: swapInstructionLegFromAPI(related.asset),
+        settlement: swapInstructionLegFromAPI(related.settlement),
+        deadline: related.deadline,
+      };
+    default:
+      // A router newer than this adapter's client can send a variant absent from the union.
+      throw new ValidationError(
+        `Unsupported authorize related instruction type: ${(related as { type: string }).type}`);
+  }
 };
 
 const legFromSourceDestinationExecuteAsset = (order: OpComponents['schemas']['sourceDestinationExecuteAsset']): Leg => {
@@ -262,6 +281,27 @@ const epOperationFromAPI = (instruction: OpComponents['schemas']['executionPlanO
         source: finIdAccountFromAPI(source),
         destination: finIdAccountFromAPI(destination),
         amount,
+      };
+    }
+    case 'authorize': {
+      const { source, destination, amount, expiry, relatedInstruction, relatedInstructionSequence } = instruction;
+      return {
+        type: 'authorize',
+        asset: assetFromFinp2pAsset(source.finp2pAccount.asset),
+        source: finIdAccountFromAPI(source),
+        destination: finIdAccountOptFromAPI(destination),
+        amount,
+        expiry,
+        relatedInstruction: authorizeRelatedInstructionFromAPI(relatedInstruction),
+        relatedInstructionSequence,
+      };
+    }
+    case 'revertAuthorize': {
+      const { source, authorizeInstructionSequence } = instruction;
+      return {
+        type: 'revertAuthorize',
+        source: finIdAccountOptFromAPI(source),
+        authorizeInstructionSequence,
       };
     }
     default:

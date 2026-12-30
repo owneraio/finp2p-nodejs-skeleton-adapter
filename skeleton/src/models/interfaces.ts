@@ -8,7 +8,7 @@ import {
   ReceiptOperation, Balance, OperationStatus, PlanApprovalStatus, PlanProposal, DepositOperation, DepositAsset,
   AssetBind, AssetDenomination, AccountMapping, InvestorWhitelistEntry, WhitelistParty,
   AccountOperation, BindInfo, NetworkAccount,
-  SwapLeg, SwapOperation,
+  SwapLeg, SwapOperation, SwapRole, RelatedInstruction,
 } from './model';
 
 
@@ -69,9 +69,11 @@ export interface TokenService {
    * Atomic same-ledger swap. `asset` is the leg this adapter executes, `settlement` the counter-leg.
    * `numberOfReceipts`: 1 = cross-org (counterparty executes `settlement`), 2 = both legs here.
    * `deadline` is absolute epoch seconds.
+   * `role` comes only when the router sends it (a swap backed by AUTHORIZE): `executor` executes,
+   * `observer` watches the execution and sends nothing. Without it the skeleton passes 8 arguments.
    */
   swap(idempotencyKey: string, nonce: string, operationId: string, asset: SwapLeg, settlement: SwapLeg,
-    numberOfReceipts: number, deadline: number, exCtx: ExecutionContext | undefined
+    numberOfReceipts: number, deadline: number, exCtx: ExecutionContext | undefined, role?: SwapRole
   ): Promise<SwapOperation>
 
 }
@@ -86,6 +88,38 @@ export interface EscrowService {
   ): Promise<ReceiptOperation>
 
   rollback(idempotencyKey: string, source: Source, asset: Asset, quantity: string, operationId: string, exCtx: ExecutionContext | undefined
+  ): Promise<ReceiptOperation>
+
+  /**
+   * AUTHORIZE: grant the allowance from `source` that backs `relatedInstruction`.
+   * Match on `relatedInstruction.type`: swap is the only variant today, more can come.
+   *
+   * ```ts
+   * switch (relatedInstruction.type) {
+   *   case 'swap': // back the leg whose source is `source`
+   * }
+   * ```
+   *
+   * For a swap, refuse a request that matches no leg by `source`, `asset` and `quantity` (a `BusinessError`).
+   * The receipt has `operationType: 'authorize'`, no destination and no proof.
+   *
+   * **Optional.** Without it `POST /assets/authorize` answers 501.
+   */
+  authorize?(idempotencyKey: string, nonce: string, source: Source, destination: Destination | undefined, asset: Asset,
+    quantity: string, signature: Signature, operationId: string, expiry: number | undefined,
+    relatedInstruction: RelatedInstruction, exCtx: ExecutionContext | undefined
+  ): Promise<ReceiptOperation>
+
+  /**
+   * REVERT_AUTHORIZE: `POST /assets/rollback` with `rollbackType: 'authorize'`. `operationId` is the
+   * operation id of the instruction the allowance backs (for a swap, its `swapOperationId`). With
+   * `source` it names the allowance. Quantity `'0'` means revoke the remaining allowance.
+   * The receipt has `operationType: 'revertAuthorize'`.
+   *
+   * **Optional.** Without it a rollback with `rollbackType: 'authorize'` answers 501.
+   */
+  revertAuthorize?(idempotencyKey: string, source: Source, asset: Asset, quantity: string, operationId: string,
+    exCtx: ExecutionContext | undefined
   ): Promise<ReceiptOperation>
 
 }
