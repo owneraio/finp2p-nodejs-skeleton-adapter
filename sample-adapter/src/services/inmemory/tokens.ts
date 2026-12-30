@@ -6,13 +6,13 @@ import {
   LedgerAssetIdentifier, ReceiptOperation, Source, failedAssetCreation, successfulAssetCreation, successfulReceiptOperation,
   TokenService,
   Asset, ExecutionContext,
-  Signature, SwapLeg, SwapOperation, failedSwapOperation, successfulSwapOperation,
+  Signature, SwapLeg, SwapOperation, SwapRole, failedSwapOperation, successfulSwapOperation,
 } from '@owneraio/finp2p-nodejs-skeleton-adapter';
 import { logger, ProofProvider } from '@owneraio/finp2p-nodejs-skeleton-adapter';
 import { Transaction } from './model';
 import { Storage } from './storage';
 import {
-  generateId,
+  generateId, sameQuantity,
 } from './utils';
 
 const SUPPORTED_NETWORK = 'inmemory';
@@ -97,9 +97,9 @@ export class TokenServiceImpl extends CommonServiceImpl implements TokenService 
   }
 
   public async swap(idempotencyKey: string, nonce: string, operationId: string, asset: SwapLeg, settlement: SwapLeg,
-    numberOfReceipts: number, deadline: number, exCtx: ExecutionContext | undefined,
+    numberOfReceipts: number, deadline: number, exCtx: ExecutionContext | undefined, role?: SwapRole,
   ): Promise<SwapOperation> {
-    logger.info(`Swapping ${asset.quantity} of ${asset.asset.assetId} for ${settlement.quantity} of ${settlement.asset.assetId}`, { operationId, numberOfReceipts });
+    logger.info(`Swapping ${asset.quantity} of ${asset.asset.assetId} for ${settlement.quantity} of ${settlement.asset.assetId}`, { operationId, numberOfReceipts, role });
 
     if (numberOfReceipts !== 1 && numberOfReceipts !== 2) {
       return failedSwapOperation(1, `numberOfReceipts must be 1 or 2, got ${numberOfReceipts}`);
@@ -111,13 +111,20 @@ export class TokenServiceImpl extends CommonServiceImpl implements TokenService 
       return failedSwapOperation(1, `swap deadline ${deadline} has already passed`);
     }
 
-    this.storage.move(asset.source.finId, asset.destination.finId, asset.quantity, asset.asset.assetId);
-    if (numberOfReceipts === 2) {
-      try {
-        this.storage.move(settlement.source.finId, settlement.destination.finId, settlement.quantity, settlement.asset.assetId);
-      } catch (e: any) {
-        this.storage.move(asset.destination.finId, asset.source.finId, asset.quantity, asset.asset.assetId);
-        return failedSwapOperation(1, e?.message ?? String(e));
+    if (role) {
+      const failure = this.spendAuthorizations(operationId, numberOfReceipts === 2 ? [asset, settlement] : [asset]);
+      if (failure) {
+        return failedSwapOperation(1, failure);
+      }
+    } else {
+      this.storage.move(asset.source.finId, asset.destination.finId, asset.quantity, asset.asset.assetId);
+      if (numberOfReceipts === 2) {
+        try {
+          this.storage.move(settlement.source.finId, settlement.destination.finId, settlement.quantity, settlement.asset.assetId);
+        } catch (e: any) {
+          this.storage.move(asset.destination.finId, asset.source.finId, asset.quantity, asset.asset.assetId);
+          return failedSwapOperation(1, e?.message ?? String(e));
+        }
       }
     }
 
@@ -133,6 +140,26 @@ export class TokenServiceImpl extends CommonServiceImpl implements TokenService 
     const settlementTx = new Transaction(settlement.quantity, settlement.asset, settlement.source, settlement.destination, settlementExCtx, 'swap', operationId, assetTx.id);
     this.storage.registerTransaction(settlementTx);
     return successfulSwapOperation(await this.proven(assetTx), await this.proven(settlementTx));
+  }
+
+  /**
+   * A role swap spends the AUTHORIZE reserve of each own leg instead of the balance. It checks every
+   * leg before it credits one. An error message means nothing moved and the router reverts.
+   * The in-memory ledger does not see the counterparty's adapter, so an `observer` settles its own
+   * leg as the `executor` does. On a shared ledger the observer only watches the execution.
+   */
+  private spendAuthorizations(operationId: string, legs: SwapLeg[]): string | undefined {
+    const authorizations = legs.map((leg) => this.storage.getAuthorization(operationId, leg.source.finId, leg.asset.assetId));
+    const missing = legs.find((leg, i) =>
+      authorizations[i]?.state !== 'authorized' || !sameQuantity(authorizations[i]!.quantity, leg.quantity));
+    if (missing) {
+      return `swap ${operationId}: no live Authorize of ${missing.quantity} ${missing.asset.assetId} from ${missing.source.finId}`;
+    }
+    legs.forEach((leg, i) => {
+      this.storage.credit(leg.destination.finId, leg.quantity, leg.asset.assetId);
+      authorizations[i]!.state = 'executed';
+    });
+    return undefined;
   }
 
   private async proven(tx: Transaction) {
